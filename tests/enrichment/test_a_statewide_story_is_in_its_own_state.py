@@ -45,7 +45,7 @@ class TestTheScopePrompt:
         assert "{text}" in text
         assert "A state event is the venue, not the impact" in text
         assert "Statewide means statewide in the state the story is about" in text
-        assert adapter.SCOPE_PROMPT_VERSION == "geographic_scope-v5"
+        assert adapter.SCOPE_PROMPT_VERSION == "geographic_scope-v6"
         assert "A story set in one town is about that town" in text
         assert "A name with the state in it is still in one place" in text
 
@@ -73,3 +73,33 @@ class TestAGameIsCentredOnItsTeam:
         assert "its local team" in text
         assert "the venue and the other team's home" in text
         assert adapter.FOCUS_PROMPT_VERSION == "focus-v4"
+
+
+def test_the_examples_reach_the_model():
+    """The node treats every `{...}` in a custom prompt as a placeholder and
+    blanks it, so a JSON example block is sent empty."""
+    from agate_nodes.article_metadata.composer import (
+        extract_categories_from_prompt,
+        substitute_prompt_placeholders,
+    )
+
+    template = (adapter.PROMPTS_DIR / "geographic_scope.md").read_text()
+    sent = substitute_prompt_placeholders(
+        template.replace("{publication}", "Doniphan, Missouri"), {"text": "body"}
+    )
+    assert (
+        '"Voters approve school district levy covering four towns" → `regional`' in sent
+    )
+    assert '"Cle Elum elementary' in sent and "→ `city_municipality`" in sent
+    assert "{" not in template.replace("{publication}", "").replace("{text}", "")
+    assert extract_categories_from_prompt(sent) == [
+        "neighborhood_community",
+        "city_municipality",
+        "regional",
+        "statewide",
+        "national",
+        "international",
+        "elsewhere_to_local",
+        "local_to_elsewhere",
+        "other",
+    ]

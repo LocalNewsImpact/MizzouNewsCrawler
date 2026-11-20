@@ -98,7 +98,11 @@ FOCUS_PROMPT_VERSION = "focus-v4"
 #: v5: a story about one school, library, clinic or station of a district
 #: that serves several towns is about that town; only a district-wide story
 #: (levy, budget, election, policy) is `regional`.
-SCOPE_PROMPT_VERSION = "geographic_scope-v5"
+#: v6: the same rules in 1,300 words instead of 1,900, and the examples now
+#: reach the model. The node substitutes every `{...}` in a custom prompt as
+#: a placeholder, so v1-v5's JSON example blocks were sent empty: the model
+#: saw each headline but never its category or rationale.
+SCOPE_PROMPT_VERSION = "geographic_scope-v6"
 FOCUS_MAX_CHARS = 20000
 DEFAULT_TIMEOUT_S = 300
 
