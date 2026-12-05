@@ -1015,6 +1015,23 @@ SIMPLECIRC_ZIP_SELECTOR = 'form[action*="admin-post.php"] input[name="zip"]'
 SIMPLECIRC_SUBMIT_SELECTOR = 'form[action*="admin-post.php"] button[type="submit"]'
 
 
+#: Cookies set for every visitor by analytics, consent, payment and ad products.
+#: Never a session, on any publisher.
+#:
+#: The witness stores "session cookies added" and `session_signature` treats any
+#: ONE of them as proof the session is still held. On 2026-12-05 the witnesses of
+#: www.examiner.net, mexicoledger.com and auroraadvertiser.net -- three unrelated
+#: vendors -- all listed `gc_session_id`; www.kansascity.com's ONLY cookie was
+#: `AMP_27596fa18d` (Amplitude); mdcp.nwaonline.com's were Stripe and Treasure
+#: Data. A signature made of those is held by every anonymous visitor, so a
+#: lapsed login could never be noticed.
+NOT_A_SESSION_COOKIE = re.compile(
+    r"^(gc_session_id|gcid|gc_|_parsely_|_rdt_|AMP_|osano_|__stripe_|_td_|"
+    r"td_segment|_au_|wordpress_test_cookie)",
+    re.I,
+)
+
+
 def session_signature(auth_config: dict | None) -> frozenset[str]:
     """The cookie NAMES a witnessed login for this host left behind.
 
@@ -1041,7 +1058,8 @@ def session_signature(auth_config: dict | None) -> frozenset[str]:
             continue
         # Stored as `name@domain`; the name is what survives a new session.
         names.add(key.split("@", 1)[0].strip())
-    return frozenset(n for n in names if n)
+    # Witnesses recorded before NOT_A_SESSION_COOKIE existed still list them.
+    return frozenset(n for n in names if n and not NOT_A_SESSION_COOKIE.match(n))
 
 
 def session_still_held(driver, signature: frozenset[str]) -> bool | None:

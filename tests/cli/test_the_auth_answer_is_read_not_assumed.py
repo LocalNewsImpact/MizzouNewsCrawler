@@ -188,7 +188,7 @@ class TestTheWitnessUsesThem:
 
     def test_the_report_warns_on_a_refusal(self):
         report = inspect.getsource(vl.handle_validate_login_command)
-        assert "answer_refuses(" in report
+        assert "answer_refuses(" in inspect.getsource(vl.print_what_the_site_said)
         assert "browser storage added" in report
 
 
@@ -305,8 +305,8 @@ class TestTheAnswerIsRecordedInThePage:
         session, infra = vl.partition_evidence(
             ["_au_1d@examiner.net", "gc_session_id@www.examiner.net"]
         )
-        assert session == ["gc_session_id@www.examiner.net"]
-        assert infra == ["_au_1d@examiner.net"]
+        assert session == []
+        assert infra == ["_au_1d@examiner.net", "gc_session_id@www.examiner.net"]
 
     def test_the_witness_installs_it_after_the_before_snapshot_and_reads_it_twice(self):
         source = inspect.getsource(vl.witness)
@@ -381,6 +381,109 @@ class TestAFormLoginIsReadFromThePageItReturns:
         assert '"after_submit"' in inspect.getsource(vl.record)
 
     def test_the_report_prints_it_and_warns_on_a_refusal(self):
-        report = inspect.getsource(vl.handle_validate_login_command)
+        report = inspect.getsource(vl.print_what_the_site_said)
         assert "after submit: on" in report
         assert "form_was_refused(landing)" in report
+
+
+class TestARefusalSaysWhy:
+    """hipaperclips.com: NOT LOGGED IN, and the error beside the form unread."""
+
+    def test_the_failure_report_prints_the_answer_and_the_landing_page(self, capsys):
+        evidence = {
+            "auth_answers": [
+                {
+                    "url": "https://x.test/auth",
+                    "answer": {"said": {"success": False}, "keys": ["success"]},
+                }
+            ],
+            "after_submit": {
+                "host": "www.hipaperclips.com",
+                "path": "/wp-login.php",
+                "password_field_visible": True,
+                "errors": ["Error: The password you entered is incorrect."],
+            },
+        }
+        vl.print_what_the_site_said(evidence)
+        out = capsys.readouterr().out
+        assert "said={'success': False}" in out
+        assert "after submit: on www.hipaperclips.com/wp-login.php" in out
+        assert "The password you entered is incorrect." in out
+        assert out.count("WARNING") == 2
+
+    def test_both_branches_of_the_report_call_it(self):
+        report = inspect.getsource(vl.handle_validate_login_command)
+        assert report.count("print_what_the_site_said(evidence)") == 2
+        assert report.index("NOT LOGGED IN") < report.index(
+            "print_what_the_site_said(evidence)"
+        )
+
+    def test_nothing_to_say_prints_nothing(self, capsys):
+        vl.print_what_the_site_said({})
+        assert capsys.readouterr().out == ""
+
+
+class TestAnalyticsCookiesAreNotASession:
+    """Three unrelated vendors' witnesses all listed gc_session_id on 2026-12-05."""
+
+    def test_the_cookies_todays_witnesses_stored_are_not_evidence(self):
+        names = [
+            "gc_session_id@www.examiner.net",
+            "gcid_first@mexicoledger.com",
+            "AMP_27596fa18d@kansascity.com",
+            "__stripe_mid@mdcp.nwaonline.com",
+            "_td_global@mdcp.nwaonline.com",
+            "td_segment_ids@mdcp.nwaonline.com",
+            "_parsely_session@stltoday.com",
+            "_rdt_uuid@stltoday.com",
+            "osano_consentmanager_uuid@stltoday.com",
+            "wordpress_test_cookie@www.hipaperclips.com",
+        ]
+        session, infra = vl.partition_evidence(names)
+        assert session == []
+        assert len(infra) == len(names)
+
+    def test_real_session_cookies_are_kept(self):
+        names = [
+            "wb_logged_in@lamardemocrat.com",
+            "SSESSfe03b62d4d45108dc5cd0e44ee01d39a@www.richmond-dailynews.com",
+            "cq_user_id@mexicoledger.com",
+            "simple_wp_membership_sec_29bb05342189521418562b51e4c91854@neoshodailynews.com",
+            "leefalcon_membership@stltoday.com",
+            "wordpress_logged_in_9e191e36@x.test",
+        ]
+        session, infra = vl.partition_evidence(names)
+        assert session == sorted(names) and infra == []
+
+    def test_a_stored_witness_made_only_of_them_gives_an_empty_signature(self):
+        from src.crawler.authenticated_login import session_signature
+
+        config = {
+            "witnessed": {
+                "first_party_cookies_added": ["AMP_27596fa18d@kansascity.com"]
+            }
+        }
+        assert session_signature(config) == frozenset()
+
+    def test_a_stored_witness_keeps_only_its_real_cookie(self):
+        from src.crawler.authenticated_login import session_signature
+
+        config = {
+            "witnessed": {
+                "first_party_cookies_added": [
+                    "gc_session_id@mexicoledger.com",
+                    "gcid_first@mexicoledger.com",
+                    "cq_user_id@mexicoledger.com",
+                    "MEDIASITEQ@mexicoledger.com",
+                ]
+            }
+        }
+        assert session_signature(config) == frozenset({"cq_user_id", "MEDIASITEQ"})
+
+    def test_analytics_keys_are_not_storage_evidence_either(self):
+        after = {
+            "local:gc_bucket": "len=3",
+            "local:gcid": "len=20",
+            "local:croad_session": "len=64",
+        }
+        assert vl.storage_evidence({}, after) == (["local:croad_session"], [])

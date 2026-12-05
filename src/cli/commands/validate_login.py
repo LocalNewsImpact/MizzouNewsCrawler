@@ -134,9 +134,12 @@ def partition_evidence(names: list[str]) -> tuple[list[str], list[str]]:
     Returned rather than dropped: the infrastructure list says which vendor
     fronts the site, which is worth seeing when a login misbehaves.
     """
+    from src.crawler.authenticated_login import NOT_A_SESSION_COOKIE
+
     session, infra = [], []
     for name in names:
-        (infra if INFRA.match(name) else session).append(name)
+        not_a_session = INFRA.match(name) or NOT_A_SESSION_COOKIE.match(name)
+        (infra if not_a_session else session).append(name)
     return sorted(session), sorted(infra)
 
 
@@ -646,12 +649,15 @@ def storage_evidence(
     before: dict[str, str], after: dict[str, str]
 ) -> tuple[list[str], list[str]]:
     """(added, changed) storage keys with analytics and ad-vendor keys dropped."""
+    from src.crawler.authenticated_login import NOT_A_SESSION_COOKIE
 
     def kept(key: str) -> bool:
         name = key.split(":", 1)[-1]
         if not name or name == ANSWER_KEY:
             return False
-        return not (NOISE.match(name) or INFRA.match(name))
+        return not (
+            NOISE.match(name) or INFRA.match(name) or NOT_A_SESSION_COOKIE.match(name)
+        )
 
     added = sorted(k for k in after if k not in before and kept(k))
     changed = sorted(
@@ -779,36 +785,8 @@ def record(session, host: str, evidence: dict, path: str | None) -> None:
     session.commit()
 
 
-def handle_validate_login_command(args: argparse.Namespace) -> int:
-    from src.crawler import ContentExtractor
-    from src.models.database import DatabaseManager
-
-    extractor = ContentExtractor()
-    try:
-        evidence = witness(extractor, args.host)
-    finally:
-        try:
-            extractor.close_persistent_driver()
-        except Exception:
-            pass
-
-    if not evidence.get("ok"):
-        print(f"NOT LOGGED IN  {args.host}")
-        print(f"  {evidence.get('why', 'the mechanism did not confirm a session')}")
-        for k in (
-            "auth_responses",
-            "trigger_visible_before",
-            "trigger_visible_after",
-            "first_party_cookies_added",
-            "first_party_cookies_changed",
-        ):
-            if k in evidence:
-                print(f"  {k}: {evidence[k]}")
-        return 1
-
-    print(f"LOGGED IN  {args.host}  ({evidence['auth_type']}, {evidence['seconds']}s)")
-    for code, url in evidence["auth_responses"]:
-        print(f"  {code}  {url}")
+def print_what_the_site_said(evidence: dict) -> None:
+    """The auth call's answer and the landing page, for a pass and a refusal."""
     for item in evidence.get("auth_answers") or []:
         answer = item.get("answer")
         if answer is None:
@@ -835,6 +813,43 @@ def handle_validate_login_command(args: argparse.Namespace) -> int:
             "  WARNING: the page the form returned still shows the login form "
             "with an error beside it. Do not record this."
         )
+
+
+def handle_validate_login_command(args: argparse.Namespace) -> int:
+    from src.crawler import ContentExtractor
+    from src.models.database import DatabaseManager
+
+    extractor = ContentExtractor()
+    try:
+        evidence = witness(extractor, args.host)
+    finally:
+        try:
+            extractor.close_persistent_driver()
+        except Exception:
+            pass
+
+    if not evidence.get("ok"):
+        print(f"NOT LOGGED IN  {args.host}")
+        print(f"  {evidence.get('why', 'the mechanism did not confirm a session')}")
+        for k in (
+            "auth_responses",
+            "trigger_visible_before",
+            "trigger_visible_after",
+            "first_party_cookies_added",
+            "first_party_cookies_changed",
+        ):
+            if k in evidence:
+                print(f"  {k}: {evidence[k]}")
+        # Why it failed is on the page and in the auth call, and a refusal is
+        # exactly when it is needed: hipaperclips.com answered NOT LOGGED IN on
+        # 2026-12-05 and the WordPress error beside the form was never printed.
+        print_what_the_site_said(evidence)
+        return 1
+
+    print(f"LOGGED IN  {args.host}  ({evidence['auth_type']}, {evidence['seconds']}s)")
+    for code, url in evidence["auth_responses"]:
+        print(f"  {code}  {url}")
+    print_what_the_site_said(evidence)
     for code, url in evidence.get("auth_redirects") or []:
         # A 3xx never appears in the response log; this is where the eType proof
         # lives -- POST /account/etype-login answering 302.
