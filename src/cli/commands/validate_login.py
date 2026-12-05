@@ -342,6 +342,8 @@ def witness(extractor, host: str) -> dict:
     )
     elapsed = round(time.time() - started, 1)
     time.sleep(3)
+    # The page the login left the browser on, read before the return trip.
+    landing = after_submit_state(driver)
 
     # Drained BEFORE navigating back: get_log() consumes the buffer, and the
     # return trip's own requests would otherwise be all that is left of it.
@@ -421,6 +423,7 @@ def witness(extractor, host: str) -> dict:
         "first_party_cookies_changed": changed_session,
         "infrastructure_cookies": sorted(set(added_infra) | set(changed_infra)),
         "auth_answers": answers,
+        "after_submit": landing,
         "storage_keys_added": storage_added,
         "storage_keys_changed": storage_changed,
     }
@@ -564,6 +567,65 @@ def merge_answers(recorded: list[dict], from_cdp: list[dict]) -> list[dict]:
     return merged[:10]
 
 
+AFTER_SUBMIT_JS = """
+const vis = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+const errors = [...document.querySelectorAll(arguments[0])]
+  .filter(vis)
+  .map((el) => (el.innerText || "").trim())
+  .filter((t) => t && t.length < 400)
+  .slice(0, 3);
+return {
+  host: location.host,
+  path: location.pathname,
+  password_field_visible: [...document.querySelectorAll("input[type=password]")].some(vis),
+  errors: errors,
+};
+"""
+
+#: Where a login form's refusal is usually written. Generic markup conventions
+#: (Bootstrap, Drupal, WordPress, Rails), not publishers.
+ERROR_SELECTORS = (
+    ".error, .errors, .alert-danger, .alert-error, .alert-warning, .login-error, "
+    ".form-error, .invalid-feedback, .messages--error, .message-error, "
+    ".error-message, .errormsg, .flash-error, #login_error, [role=alert]"
+)
+
+_EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+
+
+def after_submit_state(driver) -> dict:
+    """What the page the login landed on shows. Read before leaving it.
+
+    A plain HTML form has no auth call to read: the answer IS the next document.
+    mexicoledger.com (Creative Circle) posts to `/login.html?action=login` and
+    gets 200 back whether the password was right or wrong, so the status, the
+    in-page recorder and the redirect list all say nothing. What differs is the
+    page: a refusal re-renders the login form, usually with an error beside it.
+    Reported as a visible password field (yes/no) and the text of visible error
+    elements, emails masked -- never the page.
+    """
+    try:
+        got = driver.execute_script(AFTER_SUBMIT_JS, ERROR_SELECTORS) or {}
+    except Exception:
+        return {}
+    if not isinstance(got, dict):
+        return {}
+    return {
+        "host": str(got.get("host") or ""),
+        "path": str(got.get("path") or "")[:140],
+        "password_field_visible": bool(got.get("password_field_visible")),
+        "errors": [
+            _EMAIL_IN_TEXT.sub("<email>", " ".join(str(t).split()))[:160]
+            for t in (got.get("errors") or [])[:3]
+        ],
+    }
+
+
+def form_was_refused(state: dict | None) -> bool:
+    """True when the landing page still shows the login form AND an error."""
+    return bool(state and state.get("password_field_visible") and state.get("errors"))
+
+
 def storage_keys(driver) -> dict[str, str]:
     """`local:<key>` / `session:<key>` -> a length-only fingerprint. Never a value.
 
@@ -698,6 +760,9 @@ def record(session, host: str, evidence: dict, path: str | None) -> None:
         # What the auth call said (key names and verdict fields, never a token)
         # and which web-storage keys the login wrote (names only).
         "auth_answers": evidence.get("auth_answers"),
+        # The landing page after the submit: where, whether the login form is
+        # still showing, and any error text beside it.
+        "after_submit": evidence.get("after_submit"),
         "storage_keys_added": evidence.get("storage_keys_added"),
         "storage_keys_changed": evidence.get("storage_keys_changed"),
     }
@@ -757,6 +822,18 @@ def handle_validate_login_command(args: argparse.Namespace) -> int:
         print(
             "  WARNING: an auth response's own verdict field reports a failure -- "
             "the status code alone is not a login. Do not record this."
+        )
+    landing = evidence.get("after_submit") or {}
+    if landing:
+        print(
+            f"  after submit: on {landing.get('host')}{landing.get('path')}  "
+            f"password field visible: {landing.get('password_field_visible')}  "
+            f"errors shown: {landing.get('errors')}"
+        )
+    if form_was_refused(landing):
+        print(
+            "  WARNING: the page the form returned still shows the login form "
+            "with an error beside it. Do not record this."
         )
     for code, url in evidence.get("auth_redirects") or []:
         # A 3xx never appears in the response log; this is where the eType proof

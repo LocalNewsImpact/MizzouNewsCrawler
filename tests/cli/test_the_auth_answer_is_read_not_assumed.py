@@ -317,3 +317,70 @@ class TestTheAnswerIsRecordedInThePage:
             "driver.get(login_url)"
         )
         assert source.count("recorded_answers(driver, bare)") == 2
+
+
+class LandingDriver:
+    def __init__(self, state):
+        self.state = state
+        self.calls: list[tuple] = []
+
+    def execute_script(self, script: str, *args):
+        self.calls.append((script, args))
+        if isinstance(self.state, Exception):
+            raise self.state
+        return self.state
+
+
+class TestAFormLoginIsReadFromThePageItReturns:
+    """mexicoledger.com: POST /login.html?action=login answers 200 either way."""
+
+    def test_the_landing_page_is_reduced_to_three_facts(self):
+        driver = LandingDriver(
+            {
+                "host": "mexicoledger.com",
+                "path": "/login.html",
+                "password_field_visible": True,
+                "errors": ["Invalid login for  reader@example.edu\n Try again."],
+            }
+        )
+        assert vl.after_submit_state(driver) == {
+            "host": "mexicoledger.com",
+            "path": "/login.html",
+            "password_field_visible": True,
+            "errors": ["Invalid login for <email> Try again."],
+        }
+        assert driver.calls[0] == (vl.AFTER_SUBMIT_JS, (vl.ERROR_SELECTORS,))
+
+    def test_a_driver_that_refuses_the_script_yields_nothing(self):
+        assert vl.after_submit_state(LandingDriver(RuntimeError("gone"))) == {}
+
+    def test_a_form_still_showing_with_an_error_is_a_refusal(self):
+        assert vl.form_was_refused(
+            {"password_field_visible": True, "errors": ["Bad password"]}
+        )
+
+    def test_a_form_still_showing_without_an_error_is_not_called_one(self):
+        """A site header can carry a login box on every page."""
+        assert not vl.form_was_refused({"password_field_visible": True, "errors": []})
+
+    def test_an_error_banner_on_a_page_without_the_form_is_not_called_one(self):
+        assert not vl.form_was_refused(
+            {"password_field_visible": False, "errors": ["Sale ends soon"]}
+        )
+
+    def test_nothing_read_is_not_a_refusal(self):
+        assert not vl.form_was_refused({})
+        assert not vl.form_was_refused(None)
+
+    def test_the_witness_reads_it_before_the_return_trip_and_keeps_it(self):
+        source = inspect.getsource(vl.witness)
+        assert source.index("landing = after_submit_state(driver)") < source.index(
+            "for attempt in range(1, 4)"
+        )
+        assert '"after_submit": landing' in source
+        assert '"after_submit"' in inspect.getsource(vl.record)
+
+    def test_the_report_prints_it_and_warns_on_a_refusal(self):
+        report = inspect.getsource(vl.handle_validate_login_command)
+        assert "after submit: on" in report
+        assert "form_was_refused(landing)" in report
