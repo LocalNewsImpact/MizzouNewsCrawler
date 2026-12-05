@@ -3629,225 +3629,12 @@ class ContentExtractor:
                 logger.info(f"HTTP capture failed for {url}: {e}; will try Selenium")
                 html_for_methods = None
 
-        # Try mcmetadata first if enabled (skip for selenium_only domains).
-        # Guarded on html_for_methods so mcmetadata can NEVER be handed a
-        # bare URL -- that would trip its vendored self-fetcher (un-proxied,
-        # pod-IP egress).
-        if self._mcmetadata_enabled() and not skip_http_methods and html_for_methods:
-            try:
-                logger.info(f"Attempting mcmetadata extraction for {url}")
-                if metrics:
-                    metrics.start_method("mcmetadata")
-
-                mcmetadata_result = self._parse_with_mcmetadata(
-                    url,
-                    html_for_methods,
-                    include_other_metadata=self.mcmetadata_include_other_metadata,
-                )
-
-                if mcmetadata_result:
-                    # mcmetadata already knows WHERE the author came from --
-                    # structured JSON-LD, a meta tag, or the article body --
-                    # and returns it as author_extraction_method. Without this
-                    # every mcmetadata field, author included, was stamped
-                    # with the flat label "mcmetadata", which is the dominant
-                    # success path in production and so left telemetry with
-                    # no visibility into byline provenance for the common case.
-                    author_method = (mcmetadata_result.get("metadata", {}) or {}).get(
-                        "author_extraction_method"
-                    )
-                    self._merge_extraction_results(
-                        result,
-                        mcmetadata_result,
-                        "mcmetadata",
-                        None,
-                        metrics,
-                        field_methods=(
-                            {"author": author_method} if author_method else None
-                        ),
-                    )
-                    logger.info(f"mcmetadata extraction completed for {url}")
-                    if metrics:
-                        metrics.end_method("mcmetadata", True, None, mcmetadata_result)
-                else:
-                    if metrics:
-                        metrics.end_method(
-                            "mcmetadata", False, "No content extracted", {}
-                        )
-
-            except Exception as e:  # pragma: no cover - network/parse variety
-                logger.info(f"mcmetadata extraction failed for {url}: {e}")
-                if metrics:
-                    metrics.end_method("mcmetadata", False, str(e), {})
-
-        # Determine what fields remain after mcmetadata
-        missing_fields = self._get_missing_fields(result)
-
-        # Try newspaper4k if mcmetadata is disabled or gaps remain
-        # Skip for selenium_only domains - HTTP requests will fail
-        use_newspaper = (
-            NEWSPAPER_AVAILABLE
-            and (not self._mcmetadata_enabled() or missing_fields)
-            and not skip_http_methods
-            and bool(html_for_methods)
+        # THE PARSERS, in one place. Both the HTTP capture and the browser's
+        # capture are read by `_parse_the_page_in_hand`, so a logged-in fetch
+        # is parsed exactly as an anonymous one is.
+        self._parse_the_page_in_hand(
+            url, html_for_methods, result, metrics, skip_http_methods=skip_http_methods
         )
-        if use_newspaper:
-            try:
-                logger.info(f"Attempting newspaper4k extraction for {url}")
-                if metrics:
-                    metrics.start_method("newspaper4k")
-
-                newspaper_result = self._parse_with_newspaper(url, html_for_methods)
-
-                if newspaper_result:
-                    self._merge_extraction_results(
-                        result, newspaper_result, "newspaper4k", None, metrics
-                    )
-                    logger.info(f"newspaper4k extraction completed for {url}")
-                    if metrics:
-                        metrics.end_method("newspaper4k", True, None, newspaper_result)
-                else:
-                    if metrics:
-                        metrics.end_method(
-                            "newspaper4k",
-                            False,
-                            "No content extracted",
-                            newspaper_result or {},
-                        )
-
-            except NotFoundError as e:
-                logger.warning(f"URL not found (404/410), stopping extraction: {url}")
-                if metrics:
-                    metrics.end_method("newspaper4k", False, str(e), {})
-                raise
-            except RateLimitError as e:
-                logger.warning(f"Rate limit/bot protection, stopping extraction: {url}")
-                if metrics:
-                    metrics.end_method("newspaper4k", False, str(e), {})
-                raise
-            except Exception as e:
-                logger.info(f"newspaper4k extraction failed for {url}: {e}")
-
-                error_str = str(e)
-
-                import re
-
-                partial_result: Dict[str, Any] = {}
-                status_code = None
-                status_match = re.search(r"Status code (\d+)", error_str)
-                if status_match:
-                    status_code = int(status_match.group(1))
-                    partial_result = {
-                        "metadata": {
-                            "extraction_method": "newspaper4k",
-                            "http_status": status_code,
-                        }
-                    }
-
-                detection_info = self._last_bot_protection_detection
-                protection_type = (
-                    detection_info.get("type")
-                    if detection_info and detection_info.get("type")
-                    else None
-                )
-                bot_protection_failure = (
-                    "Bot protection" in error_str
-                    or "Server error (403)" in error_str
-                    or (status_code in {401, 403, 429})
-                    or detection_info is not None
-                )
-                if bot_protection_failure:
-                    result["_bot_protection_detected"] = True
-                    if not protection_type:
-                        match = re.search(
-                            r"Bot protection on [^:]+:\s*([a-z0-9_\-]+)",
-                            error_str,
-                            re.IGNORECASE,
-                        )
-                        if match:
-                            protection_type = match.group(1).lower()
-
-                    if protection_type:
-                        result["_bot_protection_type"] = protection_type
-
-                if hasattr(e, "__context__") and hasattr(e.__context__, "response"):
-                    pass
-
-                if metrics:
-                    metrics.end_method("newspaper4k", False, str(e), partial_result)
-
-        # A second parser's opinion on the body, before anything is called done.
-        self._second_opinion_on_the_body(url, result, html_for_methods)
-
-        # Check what fields are still missing
-        self._apply_cms_metadata_fallback(result)
-        missing_fields = self._get_missing_fields(result)
-
-        # Try BeautifulSoup fallback for missing fields. Parser-only now, so
-        # it only runs when we actually have a capture to parse; otherwise
-        # the Selenium fallback below is the next step.
-        if missing_fields and html_for_methods:
-            try:
-                logger.info(
-                    f"Attempting BeautifulSoup fallback for missing "
-                    f"fields {missing_fields} on {url}"
-                )
-                if metrics:
-                    metrics.start_method("beautifulsoup")
-
-                bs_result = self._parse_with_beautifulsoup(url, html_for_methods)
-
-                if bs_result:
-                    # Same reasoning as mcmetadata: _extract_author_with_source
-                    # tells us whether the byline came from a meta tag, a CSS
-                    # byline selector, or a body-text "By {Name}" pattern --
-                    # use that instead of the flat "beautifulsoup" label.
-                    bs_author_method = (bs_result.get("metadata", {}) or {}).get(
-                        "author_extraction_method"
-                    )
-                    # Only copy missing fields
-                    self._merge_extraction_results(
-                        result,
-                        bs_result,
-                        "beautifulsoup",
-                        missing_fields,
-                        metrics,
-                        field_methods=(
-                            {"author": bs_author_method} if bs_author_method else None
-                        ),
-                    )
-                    logger.info(f"BeautifulSoup extraction completed for {url}")
-                    if metrics:
-                        metrics.end_method("beautifulsoup", True, None, bs_result)
-                else:
-                    if metrics:
-                        metrics.end_method(
-                            "beautifulsoup",
-                            False,
-                            "No content extracted",
-                            bs_result or {},
-                        )
-
-            except RateLimitError as e:
-                logger.warning(
-                    "BeautifulSoup fallback hit rate limit for %s: %s", url, e
-                )
-                if metrics:
-                    metrics.end_method("beautifulsoup", False, str(e), {})
-                raise
-            except NotFoundError as e:
-                logger.warning(
-                    "BeautifulSoup fallback encountered missing article for %s: %s",
-                    url,
-                    e,
-                )
-                if metrics:
-                    metrics.end_method("beautifulsoup", False, str(e), {})
-                raise
-            except Exception as e:
-                logger.info(f"BeautifulSoup extraction failed for {url}: {e}")
-                if metrics:
-                    metrics.end_method("beautifulsoup", False, str(e), {})
 
         # Check what fields are still missing after BeautifulSoup
         self._apply_cms_metadata_fallback(result)
@@ -4214,6 +4001,257 @@ class ContentExtractor:
         # REMOVED: Don't prioritize Selenium just because headful mode is enabled
         # Headful mode should only be used when actually needed (for unblock/selenium domains)
         return self._selenium_primary_strategy == "selenium-first"
+
+    def _parse_the_page_in_hand(
+        self,
+        url: str,
+        html_for_methods: Optional[str],
+        result: Dict[str, Any],
+        metrics: Optional[ExtractionMetrics] = None,
+        *,
+        skip_http_methods: bool = False,
+        overwrite: bool = False,
+    ) -> None:
+        """Run every parser over one captured page, filling `result`.
+
+        ONE SEQUENCE FOR EVERY CAPTURE: mcmetadata, then newspaper4k for what
+        is still missing, then the second opinion on the body, then
+        BeautifulSoup for what is still missing. None of them fetch.
+
+        This was inline in `extract_content`, and the browser path
+        (`_run_selenium_extraction`) carried its own shorter copy: mcmetadata
+        only. A subscriber login is fetched through the browser, so a
+        logged-in page was parsed by a different and weaker sequence than an
+        anonymous one. #753 added the second opinion to the inline copy and it
+        never ran for the fetch it was written for; the re-fetch after that
+        deploy stored a story at 640 characters a second time. Moving the
+        sequence here is what makes the two paths the same by construction
+        rather than by remembering to edit both.
+
+        `overwrite` lets mcmetadata's reading replace fields already present,
+        for the browser path when the earlier HTTP attempt was bot-blocked and
+        what it left is probably challenge-page text.
+        """
+        # Try mcmetadata first if enabled (skip for selenium_only domains).
+        # Guarded on html_for_methods so mcmetadata can NEVER be handed a
+        # bare URL -- that would trip its vendored self-fetcher (un-proxied,
+        # pod-IP egress).
+        if self._mcmetadata_enabled() and not skip_http_methods and html_for_methods:
+            try:
+                logger.info(f"Attempting mcmetadata extraction for {url}")
+                if metrics:
+                    metrics.start_method("mcmetadata")
+
+                mcmetadata_result = self._parse_with_mcmetadata(
+                    url,
+                    html_for_methods,
+                    include_other_metadata=self.mcmetadata_include_other_metadata,
+                )
+
+                if mcmetadata_result:
+                    # mcmetadata already knows WHERE the author came from --
+                    # structured JSON-LD, a meta tag, or the article body --
+                    # and returns it as author_extraction_method. Without this
+                    # every mcmetadata field, author included, was stamped
+                    # with the flat label "mcmetadata", which is the dominant
+                    # success path in production and so left telemetry with
+                    # no visibility into byline provenance for the common case.
+                    author_method = (mcmetadata_result.get("metadata", {}) or {}).get(
+                        "author_extraction_method"
+                    )
+                    self._merge_extraction_results(
+                        result,
+                        mcmetadata_result,
+                        "mcmetadata",
+                        None,
+                        metrics,
+                        allow_overwrite=overwrite,
+                        field_methods=(
+                            {"author": author_method} if author_method else None
+                        ),
+                    )
+                    logger.info(f"mcmetadata extraction completed for {url}")
+                    if metrics:
+                        metrics.end_method("mcmetadata", True, None, mcmetadata_result)
+                else:
+                    if metrics:
+                        metrics.end_method(
+                            "mcmetadata", False, "No content extracted", {}
+                        )
+
+            except Exception as e:  # pragma: no cover - network/parse variety
+                logger.info(f"mcmetadata extraction failed for {url}: {e}")
+                if metrics:
+                    metrics.end_method("mcmetadata", False, str(e), {})
+
+        # Determine what fields remain after mcmetadata
+        missing_fields = self._get_missing_fields(result)
+
+        # Try newspaper4k if mcmetadata is disabled or gaps remain
+        # Skip for selenium_only domains - HTTP requests will fail
+        use_newspaper = (
+            NEWSPAPER_AVAILABLE
+            and (not self._mcmetadata_enabled() or missing_fields)
+            and not skip_http_methods
+            and bool(html_for_methods)
+        )
+        if use_newspaper:
+            try:
+                logger.info(f"Attempting newspaper4k extraction for {url}")
+                if metrics:
+                    metrics.start_method("newspaper4k")
+
+                newspaper_result = self._parse_with_newspaper(url, html_for_methods)
+
+                if newspaper_result:
+                    self._merge_extraction_results(
+                        result, newspaper_result, "newspaper4k", None, metrics
+                    )
+                    logger.info(f"newspaper4k extraction completed for {url}")
+                    if metrics:
+                        metrics.end_method("newspaper4k", True, None, newspaper_result)
+                else:
+                    if metrics:
+                        metrics.end_method(
+                            "newspaper4k",
+                            False,
+                            "No content extracted",
+                            newspaper_result or {},
+                        )
+
+            except NotFoundError as e:
+                logger.warning(f"URL not found (404/410), stopping extraction: {url}")
+                if metrics:
+                    metrics.end_method("newspaper4k", False, str(e), {})
+                raise
+            except RateLimitError as e:
+                logger.warning(f"Rate limit/bot protection, stopping extraction: {url}")
+                if metrics:
+                    metrics.end_method("newspaper4k", False, str(e), {})
+                raise
+            except Exception as e:
+                logger.info(f"newspaper4k extraction failed for {url}: {e}")
+
+                error_str = str(e)
+
+                import re
+
+                partial_result: Dict[str, Any] = {}
+                status_code = None
+                status_match = re.search(r"Status code (\d+)", error_str)
+                if status_match:
+                    status_code = int(status_match.group(1))
+                    partial_result = {
+                        "metadata": {
+                            "extraction_method": "newspaper4k",
+                            "http_status": status_code,
+                        }
+                    }
+
+                detection_info = self._last_bot_protection_detection
+                protection_type = (
+                    detection_info.get("type")
+                    if detection_info and detection_info.get("type")
+                    else None
+                )
+                bot_protection_failure = (
+                    "Bot protection" in error_str
+                    or "Server error (403)" in error_str
+                    or (status_code in {401, 403, 429})
+                    or detection_info is not None
+                )
+                if bot_protection_failure:
+                    result["_bot_protection_detected"] = True
+                    if not protection_type:
+                        match = re.search(
+                            r"Bot protection on [^:]+:\s*([a-z0-9_\-]+)",
+                            error_str,
+                            re.IGNORECASE,
+                        )
+                        if match:
+                            protection_type = match.group(1).lower()
+
+                    if protection_type:
+                        result["_bot_protection_type"] = protection_type
+
+                if hasattr(e, "__context__") and hasattr(e.__context__, "response"):
+                    pass
+
+                if metrics:
+                    metrics.end_method("newspaper4k", False, str(e), partial_result)
+
+        # A second parser's opinion on the body, before anything is called done.
+        self._second_opinion_on_the_body(url, result, html_for_methods)
+
+        # Check what fields are still missing
+        self._apply_cms_metadata_fallback(result)
+        missing_fields = self._get_missing_fields(result)
+
+        # Try BeautifulSoup fallback for missing fields. Parser-only now, so
+        # it only runs when we actually have a capture to parse; otherwise
+        # the Selenium fallback below is the next step.
+        if missing_fields and html_for_methods:
+            try:
+                logger.info(
+                    f"Attempting BeautifulSoup fallback for missing "
+                    f"fields {missing_fields} on {url}"
+                )
+                if metrics:
+                    metrics.start_method("beautifulsoup")
+
+                bs_result = self._parse_with_beautifulsoup(url, html_for_methods)
+
+                if bs_result:
+                    # Same reasoning as mcmetadata: _extract_author_with_source
+                    # tells us whether the byline came from a meta tag, a CSS
+                    # byline selector, or a body-text "By {Name}" pattern --
+                    # use that instead of the flat "beautifulsoup" label.
+                    bs_author_method = (bs_result.get("metadata", {}) or {}).get(
+                        "author_extraction_method"
+                    )
+                    # Only copy missing fields
+                    self._merge_extraction_results(
+                        result,
+                        bs_result,
+                        "beautifulsoup",
+                        missing_fields,
+                        metrics,
+                        field_methods=(
+                            {"author": bs_author_method} if bs_author_method else None
+                        ),
+                    )
+                    logger.info(f"BeautifulSoup extraction completed for {url}")
+                    if metrics:
+                        metrics.end_method("beautifulsoup", True, None, bs_result)
+                else:
+                    if metrics:
+                        metrics.end_method(
+                            "beautifulsoup",
+                            False,
+                            "No content extracted",
+                            bs_result or {},
+                        )
+
+            except RateLimitError as e:
+                logger.warning(
+                    "BeautifulSoup fallback hit rate limit for %s: %s", url, e
+                )
+                if metrics:
+                    metrics.end_method("beautifulsoup", False, str(e), {})
+                raise
+            except NotFoundError as e:
+                logger.warning(
+                    "BeautifulSoup fallback encountered missing article for %s: %s",
+                    url,
+                    e,
+                )
+                if metrics:
+                    metrics.end_method("beautifulsoup", False, str(e), {})
+                raise
+            except Exception as e:
+                logger.info(f"BeautifulSoup extraction failed for {url}: {e}")
+                if metrics:
+                    metrics.end_method("beautifulsoup", False, str(e), {})
 
     def _second_opinion_on_the_body(
         self, url: str, result: Dict[str, Any], html: Optional[str]
@@ -5869,7 +5907,7 @@ class ContentExtractor:
             # So parse the capture properly first. Whatever trafilatura leaves
             # missing, Selenium's own result fills below.
             capture = self._raw_html_by_method.get("selenium")
-            if capture and self._mcmetadata_enabled():
+            if capture:
                 # Fields carried over from a bot-blocked HTTP attempt are
                 # probably challenge-page text, so let a real parse of the
                 # rendered page replace them. Otherwise only fill gaps.
@@ -5877,46 +5915,19 @@ class ContentExtractor:
                     self._last_bot_protection_detection
                     or result.get("_bot_protection_detected")
                 )
-                try:
-                    capture_result = self._parse_with_mcmetadata(url, capture)
-                    if capture_result:
-                        # Same reasoning as the primary mcmetadata call: use
-                        # mcmetadata's own author_extraction_method instead of
-                        # the flat "mcmetadata" label, so telemetry can tell a
-                        # structured (JSON-LD / meta tag) byline apart from one
-                        # found in the rendered page's body.
-                        author_method = (capture_result.get("metadata", {}) or {}).get(
-                            "author_extraction_method"
-                        )
-                        self._merge_extraction_results(
-                            result,
-                            capture_result,
-                            "mcmetadata",
-                            metrics=metrics,
-                            allow_overwrite=http_attempt_suspect,
-                            field_methods=(
-                                {"author": author_method} if author_method else None
-                            ),
-                        )
-                        logger.info(
-                            "Parsed the Selenium capture with mcmetadata for %s", url
-                        )
-                except Exception as exc:  # pragma: no cover - parser variety
-                    logger.info(
-                        "mcmetadata could not parse the Selenium capture for %s: %s",
-                        url,
-                        exc,
-                    )
-
-                # THE SAME SECOND OPINION AS THE HTTP PATH, on the capture.
-                #
-                # #753 asked newspaper4k about the body in `extract_content`'s
-                # HTTP cascade only. A subscriber login is fetched HERE, through
-                # the browser, and this block is where its capture is parsed --
-                # so the one path the check was written for never ran it. The
-                # re-fetch that followed the deploy stored "Independence council
-                # has selected a new city manager" at 640 characters again.
-                self._second_opinion_on_the_body(url, result, capture)
+                # THE SAME PARSERS AS THE HTTP PATH, by calling the same code.
+                # This block used to run mcmetadata alone, so the browser's
+                # capture -- which is every logged-in page -- never met
+                # newspaper4k, the second opinion on the body, or
+                # BeautifulSoup. See `_parse_the_page_in_hand`.
+                # No catch-all around it, as there is none on the HTTP path:
+                # each parser already contains its own failures, and anything
+                # that escapes them is a fault to see, not a reason to store
+                # the weaker soup reading without saying so.
+                self._parse_the_page_in_hand(
+                    url, capture, result, metrics, overwrite=http_attempt_suspect
+                )
+                logger.info("Parsed the Selenium capture for %s", url)
 
             if selenium_result and selenium_result.get("content"):
                 # Selenium's own soup extraction is the LAST resort, so it
