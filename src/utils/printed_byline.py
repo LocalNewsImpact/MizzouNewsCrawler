@@ -339,25 +339,106 @@ def disagrees(stored: str | None, printed: str | None) -> bool:
     return not (_names_in(stored) & _names_in(printed))
 
 
+#: An element whose OWN class names it a byline, and its content. Matched on the
+#: element itself, not found by walking containers: `byline_repair._MARKED`
+#: stops at the first closing tag, so a byline nested in the article container
+#: -- `<div class="entry-content"><div class="byline">...</div>` -- is swallowed
+#: by its parent's match and never seen.
+_BYLINE_REGION = re.compile(
+    r"<(div|span|p|address|header|li)\b[^>]*\bclass=[\"']([^\"']*byline[^\"']*)[\"'][^>]*>"
+    r"(.*?)</\1>",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG = re.compile(r"<[^>]+>")
+
+
+def marked_byline(html: str | None, cleaner=None) -> str | None:
+    """The byline the page marks as its own and labels "By", read from the HTML.
+
+    For a story whose byline is printed on the page but is not in the extracted
+    body at all. The Examiner's sports template is the case:
+
+        <div class="byline">By Michael Smith<br>Special to The Examiner</div>
+
+    newspaper4k starts the body at the first paragraph after it, so no reading
+    of the body can find the name, and the page's author metadata says
+    "Karl Zinke" -- the editor whose account posted the story.
+
+    Only a region that OPENS with the label is read. `byline_names` also returns
+    the text of byline containers that hold a date, a desk or a share bar, and
+    without the label there is nothing to say the words are a name.
+    """
+    if not html:
+        return None
+    from html import unescape
+
+    from src.pipeline.byline_repair import _FOREIGN_MARKS
+
+    for match in _BYLINE_REGION.finditer(html):
+        classes = match.group(2).lower()
+        if any(mark in classes for mark in _FOREIGN_MARKS):
+            continue
+        marked = " ".join(unescape(_TAG.sub(" ", match.group(3))).split())
+        if not marked or len(marked) > 160 or not _OPENER.match(marked):
+            continue
+        # The FIRST labelled byline in the document, or nothing. A later one is
+        # a related story's or a sidebar's, and an ancestor cannot be checked
+        # from here.
+        return printed_byline(marked, cleaner=cleaner)
+    return None
+
+
 def choose(
-    stored: str | None, text: str | None, cleaner=None
+    stored: str | None,
+    text: str | None,
+    cleaner=None,
+    *,
+    before_cleaning: str | None = None,
+    other_parser: str | None = None,
+    html: str | None = None,
 ) -> tuple[str | None, dict | None]:
     """The byline to store, and the note recording the swap.
 
     Returns `(author, note)`. `note` is None when nothing changed, which is the
-    common case: a swap is made only where the body confidently prints a name and
+    common case: a swap is made only where the page confidently prints a name and
     the structured field names somebody else entirely.
+
+    A BYLINE VISIBLE ON THE PAGE WINS; the structured author is the failover.
+    The page is read in four places, nearest the stored body first:
+
+      1. the cleaned body -- the byline is still its first line;
+      2. the body as extracted, before cleaning -- the cleaner removes a line
+         that repeats across a site's stories, and "By Mike Genet /
+         mike.genet@examiner.net" repeats on every story Mike Genet writes;
+      3. the opening of the body as ANOTHER parser read it -- mcmetadata starts
+         an examiner.net story after "By Mike Genet / mike.genet@examiner.net"
+         and newspaper4k keeps both lines;
+      4. the region the page marks as its byline -- for a template that prints
+         the byline outside the body every parser takes.
+
+    On 2026-12-05 a re-fetch of ten examiner.net stories through a subscriber
+    login stored "Jeffrey Fox" on four by Mike Genet (case 2) and "Karl Zinke"
+    on one by Michael Smith (case 3). Both names are the WordPress accounts
+    that posted the stories; both printed bylines were on the page.
 
     The note goes in the article's metadata rather than a log line, because "why
     does this row say a different name than the page's JSON-LD" is a question
     asked months later, about one row, by somebody reading the database.
     """
-    printed = printed_byline(text, cleaner=cleaner)
+    printed, source = printed_byline(text, cleaner=cleaner), "printed_in_body"
+    if printed is None and before_cleaning and before_cleaning != text:
+        printed = printed_byline(before_cleaning, cleaner=cleaner)
+        source = "printed_before_cleaning"
+    if printed is None and other_parser:
+        printed = printed_byline(other_parser, cleaner=cleaner)
+        source = "printed_in_other_parser"
+    if printed is None and html:
+        printed, source = marked_byline(html, cleaner=cleaner), "marked_on_page"
     if printed is None or not disagrees(stored, printed):
         return stored, None
-    logger.info("printed byline %r replaces structured %r", printed, stored)
+    logger.info("%s byline %r replaces structured %r", source, printed, stored)
     return printed, {
-        "byline_source": "printed_in_body",
+        "byline_source": source,
         "byline_replaced": stored,
         "byline_printed": printed,
     }

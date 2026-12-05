@@ -289,3 +289,110 @@ class TestTheBylineIsNotAlwaysTheFirstLine:
 
         assert reader._LOOK_AT_LINES == 8
         assert reader._LOOK_AT == 700
+
+
+class TestAVisibleBylineWinsWhereverThePagePrintsIt:
+    """examiner.net, re-fetched through a subscriber login on 2026-12-05.
+
+    The page's author metadata names the WordPress account that posted the
+    story. Four stories by Mike Genet were stored as "Jeffrey Fox" and one by
+    Michael Smith as "Karl Zinke", with both printed bylines on the page.
+    """
+
+    CLEANED = (
+        "A Jackson County circuit judge says she will decide by the end of this "
+        "week on a suit against the city of Independence.\n\nAfter Monday's hearing"
+    )
+    EXTRACTED = "By Mike Genet\n\nmike.genet@examiner.net\n\n" + CLEANED
+    SPORTS_PAGE = (
+        '<meta name="author" content="Karl Zinke">'
+        '<div class="entry-content is-layout-flow">'
+        '<div class="byline">By Michael Smith<br>Special to The Examiner</div>'
+        '<p class="wp-block-paragraph">Matchups against Van Horn have been unkind.</p>'
+        "</div>"
+    )
+
+    def test_the_cleaner_removed_the_byline_and_it_is_still_read(self):
+        from src.utils import printed_byline as pb
+
+        author, note = pb.choose(
+            "Jeffrey Fox", self.CLEANED, before_cleaning=self.EXTRACTED
+        )
+        assert author == "Mike Genet"
+        assert note == {
+            "byline_source": "printed_before_cleaning",
+            "byline_replaced": "Jeffrey Fox",
+            "byline_printed": "Mike Genet",
+        }
+
+    def test_a_byline_run_into_its_email_on_one_line_is_read(self):
+        from src.utils import printed_byline as pb
+
+        one_line = (
+            "By Mike Genet mike.genet@examiner.net A Jackson County circuit judge"
+        )
+        author, _note = pb.choose("Jeffrey Fox", self.CLEANED, before_cleaning=one_line)
+        assert author == "Mike Genet"
+
+    def test_a_byline_outside_the_body_is_read_from_the_pages_own_mark(self):
+        from src.utils import printed_byline as pb
+
+        body = "Matchups against Van Horn have been unkind to the Truman girls."
+        author, note = pb.choose(
+            "Karl Zinke", body, before_cleaning=body, html=self.SPORTS_PAGE
+        )
+        assert author == "Michael Smith"
+        assert note["byline_source"] == "marked_on_page"
+        assert note["byline_replaced"] == "Karl Zinke"
+
+    def test_the_body_is_asked_before_the_page(self):
+        from src.utils import printed_byline as pb
+
+        author, note = pb.choose(
+            "Karl Zinke",
+            "By Bill Althaus\n\nThe Comets settle for the fifth seed.",
+            html=self.SPORTS_PAGE,
+        )
+        assert author == "Bill Althaus"
+        assert note["byline_source"] == "printed_in_body"
+
+    def test_metadata_stands_when_the_page_prints_no_byline(self):
+        from src.utils import printed_byline as pb
+
+        page = '<meta name="author" content="Jeffrey Fox"><p>An Independence man</p>'
+        body = "An Independence man with a history of fraud was sentenced."
+        assert pb.choose("Jeffrey Fox", body, before_cleaning=body, html=page) == (
+            "Jeffrey Fox",
+            None,
+        )
+
+    def test_a_marked_region_without_the_label_is_not_read_as_a_name(self):
+        from src.utils import printed_byline as pb
+
+        page = '<div class="byline">March 24, 2026 Share This Story</div>'
+        assert pb.marked_byline(page) is None
+
+    def test_a_related_storys_byline_is_not_this_storys(self):
+        from src.utils import printed_byline as pb
+
+        page = '<div class="related-posts byline">By Jason Hancock</div>'
+        assert pb.marked_byline(page) is None
+
+    def test_no_change_is_recorded_when_the_printed_name_is_the_stored_one(self):
+        from src.utils import printed_byline as pb
+
+        assert pb.choose(
+            "Mike Genet", self.CLEANED, before_cleaning=self.EXTRACTED
+        ) == (
+            "Mike Genet",
+            None,
+        )
+
+    def test_both_extraction_paths_pass_the_uncleaned_body_and_the_page(self):
+        import inspect
+
+        from src.cli.commands import extraction
+
+        source = inspect.getsource(extraction)
+        assert source.count("before_cleaning=decoded_text,") == 2
+        assert source.count("html=_page_html(content, extractor),") == 2
