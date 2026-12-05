@@ -1787,6 +1787,7 @@ def handle_extract_url_command(args) -> int:
             cleaned_text,
             cleaner=byline_cleaner,
             before_cleaning=decoded_text,
+            other_parser=content.get("_second_body_head"),
             html=_page_html(content, extractor),
         )
         if byline_note:
@@ -3048,6 +3049,7 @@ def _process_batch(
                         cleaned_text,
                         cleaner=byline_cleaner,
                         before_cleaning=decoded_text,
+                        other_parser=content.get("_second_body_head"),
                         html=_page_html(content, extractor),
                     )
                     if byline_note:

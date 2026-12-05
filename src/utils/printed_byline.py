@@ -394,6 +394,7 @@ def choose(
     cleaner=None,
     *,
     before_cleaning: str | None = None,
+    other_parser: str | None = None,
     html: str | None = None,
 ) -> tuple[str | None, dict | None]:
     """The byline to store, and the note recording the swap.
@@ -403,14 +404,17 @@ def choose(
     the structured field names somebody else entirely.
 
     A BYLINE VISIBLE ON THE PAGE WINS; the structured author is the failover.
-    The page is read in three places, nearest the stored body first:
+    The page is read in four places, nearest the stored body first:
 
       1. the cleaned body -- the byline is still its first line;
       2. the body as extracted, before cleaning -- the cleaner removes a line
          that repeats across a site's stories, and "By Mike Genet /
          mike.genet@examiner.net" repeats on every story Mike Genet writes;
-      3. the region the page marks as its byline -- for a template that prints
-         the byline outside the body the parser takes.
+      3. the opening of the body as ANOTHER parser read it -- mcmetadata starts
+         an examiner.net story after "By Mike Genet / mike.genet@examiner.net"
+         and newspaper4k keeps both lines;
+      4. the region the page marks as its byline -- for a template that prints
+         the byline outside the body every parser takes.
 
     On 2026-12-05 a re-fetch of ten examiner.net stories through a subscriber
     login stored "Jeffrey Fox" on four by Mike Genet (case 2) and "Karl Zinke"
@@ -425,6 +429,9 @@ def choose(
     if printed is None and before_cleaning and before_cleaning != text:
         printed = printed_byline(before_cleaning, cleaner=cleaner)
         source = "printed_before_cleaning"
+    if printed is None and other_parser:
+        printed = printed_byline(other_parser, cleaner=cleaner)
+        source = "printed_in_other_parser"
     if printed is None and html:
         printed, source = marked_byline(html, cleaner=cleaner), "marked_on_page"
     if printed is None or not disagrees(stored, printed):

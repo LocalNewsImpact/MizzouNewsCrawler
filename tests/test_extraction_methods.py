@@ -531,7 +531,11 @@ class TestContentExtractor:
         assert methods["metadata"] == "mcmetadata"
         mc_meta = result["metadata"].get("mcmetadata", {})
         assert mc_meta["normalized_url"] == "https://example.com/full"
-        assert called == {"newspaper": False, "beautifulsoup": False, "selenium": False}
+        # No FALLBACK ran: nothing was missing. newspaper4k is asked all the
+        # same, for a second opinion on the body (it parses the page in hand
+        # and fetches nothing); it returned no body here, so mcmetadata's
+        # stands. See tests/test_the_more_complete_body_is_kept.py.
+        assert called == {"newspaper": True, "beautifulsoup": False, "selenium": False}
 
     def test_mcmetadata_partial_falls_back_to_newspaper(
         self,

@@ -3776,6 +3776,9 @@ class ContentExtractor:
                 if metrics:
                     metrics.end_method("newspaper4k", False, str(e), partial_result)
 
+        # A second parser's opinion on the body, before anything is called done.
+        self._second_opinion_on_the_body(url, result, html_for_methods)
+
         # Check what fields are still missing
         self._apply_cms_metadata_fallback(result)
         missing_fields = self._get_missing_fields(result)
@@ -4211,6 +4214,74 @@ class ContentExtractor:
         # REMOVED: Don't prioritize Selenium just because headful mode is enabled
         # Headful mode should only be used when actually needed (for unblock/selenium domains)
         return self._selenium_primary_strategy == "selenium-first"
+
+    def _second_opinion_on_the_body(
+        self, url: str, result: Dict[str, Any], html: Optional[str]
+    ) -> None:
+        """Ask newspaper4k for the body mcmetadata already supplied, and keep
+        the more complete of the two.
+
+        The cascade fills each field from the first parser that returns one, and
+        for the body "returns one" is 50 characters. mcmetadata runs first, so a
+        body it starts four paragraphs late is the body: newspaper4k is only
+        asked for fields still MISSING, and the body is not missing. See
+        `src.utils.body_choice` for the story that cost and for the rule.
+
+        Parser-only and fetch-free: newspaper4k is handed the page already in
+        hand. Never raises -- a second opinion that cannot be had leaves the
+        first one standing.
+
+        The second body's opening is kept on the result as `_second_body_head`
+        whichever body wins, because a byline one parser drops is often the
+        first line the other keeps, and `printed_byline.choose` reads it.
+        """
+        methods = result.get("extraction_methods") or {}
+        if methods.get("content") != "mcmetadata" or not NEWSPAPER_AVAILABLE:
+            return
+        if not html:
+            return
+        try:
+            other = self._parse_with_newspaper(url, html) or {}
+        except Exception as exc:  # noqa: BLE001 - an opinion, not a requirement
+            logger.info("no second opinion on the body of %s: %s", url, exc)
+            return
+        second = other.get("content") or ""
+        if not isinstance(second, str) or not second.strip():
+            return
+        result["_second_body_head"] = second[:700]
+
+        from src.utils.body_choice import more_complete
+
+        choice = more_complete(result.get("content"), second)
+        if choice.reason == "no_material_gain":
+            return
+        metadata = result.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+            result["metadata"] = metadata
+        metadata["body_second_opinion"] = choice.note("mcmetadata", "newspaper4k")
+        if not choice.use_second:
+            logger.info(
+                "body parsers differ on %s (%s): mcmetadata %d chars, "
+                "newspaper4k %d chars, %.0f%% contained; kept mcmetadata",
+                url,
+                choice.reason,
+                choice.first_chars,
+                choice.second_chars,
+                choice.contained * 100,
+            )
+            return
+        logger.info(
+            "newspaper4k body replaces mcmetadata's for %s: %d -> %d chars, "
+            "%.0f%% of the first contained",
+            url,
+            choice.first_chars,
+            choice.second_chars,
+            choice.contained * 100,
+        )
+        result["content"] = second
+        methods["content"] = "newspaper4k"
+        result["extraction_methods"] = methods
 
     def _get_missing_fields(self, result: Dict[str, Any]) -> List[str]:
         """Identify which fields are missing or empty in extraction result."""
