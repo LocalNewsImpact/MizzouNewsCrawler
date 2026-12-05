@@ -663,6 +663,23 @@ def _get_content_type_detector() -> ContentTypeDetector:
     return _CONTENT_TYPE_DETECTOR
 
 
+def _page_html(content: Any, extractor: Any) -> str | None:
+    """The fetched page as text, for reading the byline the page marks as its own.
+
+    Never raises and never fetches: the page the parser was given, or the one the
+    extractor kept, or nothing.
+    """
+    html = content.get("html") if isinstance(content, dict) else None
+    if not html:
+        try:
+            html, _method = _capture_raw_html(extractor)
+        except Exception:  # noqa: BLE001 - a byline source, not a requirement
+            return None
+    if isinstance(html, bytes):
+        html = html.decode("utf-8", errors="replace")
+    return html if isinstance(html, str) and html else None
+
+
 def _capture_raw_html(extractor: Any) -> tuple[str | bytes | None, str | None]:
     """Return ``(html, method)`` for archiving, or ``(None, None)``.
 
@@ -1766,7 +1783,11 @@ def handle_extract_url_command(args) -> int:
         # path above: structured data names the wrong person often enough to be
         # measurable, and the printed line is the newsroom's own answer.
         cleaned_author, byline_note = printed_byline.choose(
-            cleaned_author, cleaned_text, cleaner=byline_cleaner
+            cleaned_author,
+            cleaned_text,
+            cleaner=byline_cleaner,
+            before_cleaning=decoded_text,
+            html=_page_html(content, extractor),
         )
         if byline_note:
             metadata_value.update(byline_note)
@@ -3023,7 +3044,11 @@ def _process_batch(
                     # the body check for the same reason: the cleaned body exists
                     # and the row is not yet written.
                     cleaned_author, byline_note = printed_byline.choose(
-                        cleaned_author, cleaned_text, cleaner=byline_cleaner
+                        cleaned_author,
+                        cleaned_text,
+                        cleaner=byline_cleaner,
+                        before_cleaning=decoded_text,
+                        html=_page_html(content, extractor),
                     )
                     if byline_note:
                         metadata_value.update(byline_note)
