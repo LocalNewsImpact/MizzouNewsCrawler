@@ -268,7 +268,12 @@ def _extract_from_jsonld(html_text: str) -> dict[str, Any] | None:
                 if not result.get("title"):
                     headline = item.get("headline") or item.get("name")
                     if headline and isinstance(headline, str):
-                        result["title"] = headline.strip()
+                        # JSON-LD carries HTML entities as text. WordPress
+                        # writes "judge&#8217;s"; left as it is, the title
+                        # normaliser strips "&#8217" as a URL parameter and the
+                        # stored headline reads "judge ;s". The meta-tag path
+                        # below already unescapes; this one did not.
+                        result["title"] = unescape(headline).strip()
 
                 # Get author
                 if not result.get("author"):
