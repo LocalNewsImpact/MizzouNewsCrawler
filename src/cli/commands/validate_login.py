@@ -308,6 +308,7 @@ def witness(extractor, host: str) -> dict:
     if not arrived:
         return {"ok": False, "why": f"could not open {origin}"}
     cookies_before = first_party_cookies(_cookies(driver), bare)
+    storage_before = storage_keys(driver)
     # The login control is read on the origin BOTH times too, for the same
     # reason: "the Log in link is gone" is only a signal if the two
     # observations are of the same page.
@@ -342,6 +343,8 @@ def witness(extractor, host: str) -> dict:
     except Exception:
         performance = []
     responses = network_responses(performance)
+    # Read while the login's document is still the current one; see auth_answers.
+    answers = auth_answers(driver, performance, bare)
     # Redirects are invisible to responseReceived, and the eType 302 is the only
     # thing that proves that login worked.
     redirects = network_redirects(performance)
@@ -369,6 +372,9 @@ def witness(extractor, host: str) -> dict:
         # trip failed, rather than throwing away a login that may have worked.
         logger.warning("could not return to %s; the cookie diff is void", origin)
     cookies_after = first_party_cookies(_cookies(driver), bare)
+    storage_added, storage_changed = storage_evidence(
+        storage_before, storage_keys(driver) if returned_to_origin else {}
+    )
 
     added = [k for k in cookies_after if k not in cookies_before]
     changed = [
@@ -398,7 +404,114 @@ def witness(extractor, host: str) -> dict:
         "first_party_cookies_added": added_session,
         "first_party_cookies_changed": changed_session,
         "infrastructure_cookies": sorted(set(added_infra) | set(changed_infra)),
+        "auth_answers": answers,
+        "storage_keys_added": storage_added,
+        "storage_keys_changed": storage_changed,
     }
+
+
+STORAGE_JS = """
+const out = {};
+for (const [label, store] of [["local", window.localStorage], ["session", window.sessionStorage]]) {
+  try {
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i);
+      out[label + ":" + k] = "len=" + String(store.getItem(k) || "").length;
+    }
+  } catch (e) {}
+}
+return out;
+"""
+
+
+def storage_keys(driver) -> dict[str, str]:
+    """`local:<key>` / `session:<key>` -> a length-only fingerprint. Never a value.
+
+    A session does not have to be a cookie. www.examiner.net (CherryRoad) is the
+    case: its auth call answered 200 and the cookie diff showed an advertising
+    cookie and nothing else, which is what a token kept in web storage looks
+    like from the cookie jar. Read on the publisher's origin both times, for the
+    reason the cookies are.
+    """
+    try:
+        found = driver.execute_script(STORAGE_JS) or {}
+    except Exception:
+        return {}
+    return {str(k): str(v) for k, v in found.items()}
+
+
+def storage_evidence(
+    before: dict[str, str], after: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """(added, changed) storage keys with analytics and ad-vendor keys dropped."""
+
+    def kept(key: str) -> bool:
+        name = key.split(":", 1)[-1]
+        return not (NOISE.match(name) or INFRA.match(name))
+
+    added = sorted(k for k in after if k not in before and kept(k))
+    changed = sorted(
+        k for k in after if k in before and after[k] != before[k] and kept(k)
+    )
+    return added, changed
+
+
+def auth_answers(driver, performance: list[dict], site: str) -> list[dict]:
+    """What each first-party auth response SAID. Key names and verdict fields.
+
+    Must run before the browser navigates again: Chrome drops a response body
+    with the document that requested it.
+    """
+    from src.crawler.browser_status import answer_summary, auth_response_ids
+
+    label = _registrable(site)
+    out: list[dict] = []
+    for request_id, code, url in auth_response_ids(performance):
+        if not AUTH_LIKE.search(url) or ASSET.search(url):
+            continue
+        if not _first_party(url, label):
+            continue
+        try:
+            got = driver.execute_cdp_cmd(
+                "Network.getResponseBody", {"requestId": request_id}
+            )
+        except Exception:
+            out.append({"status": code, "url": url[:140], "answer": None})
+            continue
+        if (got or {}).get("base64Encoded"):
+            summary = {"type": "binary"}
+        else:
+            summary = answer_summary((got or {}).get("body"))
+        if summary.get("type") == "json":
+            out.append({"status": code, "url": url[:140], "answer": summary})
+        if len(out) >= 8:
+            break
+    return out
+
+
+def answer_refuses(answers: list[dict]) -> bool:
+    """True when an auth response's own verdict field says the login failed."""
+    for item in answers or []:
+        said = ((item.get("answer") or {}).get("said")) or {}
+        for key, value in said.items():
+            leaf = key.split(".")[-1]
+            if (
+                leaf
+                in (
+                    "success",
+                    "ok",
+                    "valid",
+                    "authenticated",
+                    "logged_in",
+                    "loggedIn",
+                    "isLoggedIn",
+                )
+                and value is False
+            ):
+                return True
+            if leaf in ("error", "errors") and value not in (None, False, "", [], 0):
+                return True
+    return False
 
 
 def _cookies(driver) -> list[dict]:
@@ -440,6 +553,11 @@ def record(session, host: str, evidence: dict, path: str | None) -> None:
         # predate the fix and carry neither key.
         "origin": evidence.get("origin"),
         "seconds": evidence.get("seconds"),
+        # What the auth call said (key names and verdict fields, never a token)
+        # and which web-storage keys the login wrote (names only).
+        "auth_answers": evidence.get("auth_answers"),
+        "storage_keys_added": evidence.get("storage_keys_added"),
+        "storage_keys_changed": evidence.get("storage_keys_changed"),
     }
     session.execute(
         text(RECORD_SQL),
@@ -484,6 +602,20 @@ def handle_validate_login_command(args: argparse.Namespace) -> int:
     print(f"LOGGED IN  {args.host}  ({evidence['auth_type']}, {evidence['seconds']}s)")
     for code, url in evidence["auth_responses"]:
         print(f"  {code}  {url}")
+    for item in evidence.get("auth_answers") or []:
+        answer = item.get("answer")
+        if answer is None:
+            print(f"  answer  {item['url']}: body no longer available")
+        else:
+            print(
+                f"  answer  {item['url']}: said={answer.get('said')} "
+                f"keys={answer.get('keys')}"
+            )
+    if answer_refuses(evidence.get("auth_answers") or []):
+        print(
+            "  WARNING: an auth response's own verdict field reports a failure -- "
+            "the status code alone is not a login. Do not record this."
+        )
     for code, url in evidence.get("auth_redirects") or []:
         # A 3xx never appears in the response log; this is where the eType proof
         # lives -- POST /account/etype-login answering 302.
@@ -497,6 +629,8 @@ def handle_validate_login_command(args: argparse.Namespace) -> int:
     )
     print(f"  session cookies added:   {evidence['first_party_cookies_added']}")
     print(f"  session cookies changed: {evidence['first_party_cookies_changed']}")
+    print(f"  browser storage added:   {evidence.get('storage_keys_added') or []}")
+    print(f"  browser storage changed: {evidence.get('storage_keys_changed') or []}")
     if evidence.get("infrastructure_cookies"):
         print(f"  infrastructure (NOT evidence): {evidence['infrastructure_cookies']}")
     if not evidence.get("returned_to_origin", True):

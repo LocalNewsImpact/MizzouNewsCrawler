@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.parse
 from typing import Any
 
@@ -171,6 +172,95 @@ def request_body_fields(entries: list[dict]) -> list[tuple[str, dict[str, str]]]
         if found:
             out.append((str(url), found))
     return out
+
+
+#: Top-level keys of an auth response whose VALUE is the server's verdict, and the
+#: ONLY values ever copied out of a response body.
+#:
+#: A status of 200 says the endpoint answered, not what it said. CherryRoad's
+#: `/wp-json/croad-auth/login` answers 200 to a wrong password and to a right
+#: one; the difference is in the JSON. But an auth response is also where the
+#: session token is, so the body is never stored or printed: every key's NAME is
+#: reported, and a value only for the keys below.
+ANSWER_FIELDS_WORTH_READING: tuple[str, ...] = (
+    "success",
+    "ok",
+    "status",
+    "error",
+    "errors",
+    "code",
+    "message",
+    "result",
+    "valid",
+    "authenticated",
+    "logged_in",
+    "loggedIn",
+    "isLoggedIn",
+    "is_subscriber",
+    "subscriber",
+    "entitled",
+    "access",
+)
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+
+
+def auth_response_ids(entries: list[dict]) -> list[tuple[str, int, str]]:
+    """(requestId, status, url) of every response, for reading a body afterwards.
+
+    `Network.getResponseBody` is addressed by request id, which
+    `network_responses` drops.
+    """
+    out: list[tuple[str, int, str]] = []
+    for params in _events(entries):
+        response = params.get("response") or {}
+        code = response.get("status")
+        url = response.get("url")
+        request_id = params.get("requestId")
+        if isinstance(code, int) and url and request_id:
+            out.append((str(request_id), code, str(url)))
+    return out
+
+
+def _verdict_value(value: Any) -> Any:
+    """A verdict field's value, made safe to print: scalars only, emails masked."""
+    if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        return _EMAIL.sub("<email>", value)[:120]
+    if isinstance(value, (list, tuple)):
+        return [_verdict_value(v) for v in list(value)[:3] if not isinstance(v, dict)]
+    return f"<{type(value).__name__}>"
+
+
+def answer_summary(body: str | None) -> dict[str, Any]:
+    """What an auth response SAID, without the response.
+
+    Key names at the top level and one level down, and the values of the verdict
+    fields in `ANSWER_FIELDS_WORTH_READING` only. A token, a user record or a
+    cookie value in the body is reported as the name of its key and nothing
+    else.
+    """
+    if not body or not isinstance(body, str):
+        return {"type": "empty"}
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError):
+        return {"type": "not-json", "length": len(body)}
+    if not isinstance(data, dict):
+        return {"type": type(data).__name__, "length": len(body)}
+    said: dict[str, Any] = {}
+    keys: list[str] = []
+    for key, value in data.items():
+        keys.append(str(key))
+        if key in ANSWER_FIELDS_WORTH_READING:
+            said[str(key)] = _verdict_value(value)
+        if isinstance(value, dict):
+            for sub, sub_value in value.items():
+                keys.append(f"{key}.{sub}")
+                if sub in ANSWER_FIELDS_WORTH_READING:
+                    said[f"{key}.{sub}"] = _verdict_value(sub_value)
+    return {"type": "json", "keys": sorted(keys)[:30], "said": said}
 
 
 def read_navigation_status(driver) -> tuple[int | None, str | None]:
