@@ -5908,6 +5908,16 @@ class ContentExtractor:
                         exc,
                     )
 
+                # THE SAME SECOND OPINION AS THE HTTP PATH, on the capture.
+                #
+                # #753 asked newspaper4k about the body in `extract_content`'s
+                # HTTP cascade only. A subscriber login is fetched HERE, through
+                # the browser, and this block is where its capture is parsed --
+                # so the one path the check was written for never ran it. The
+                # re-fetch that followed the deploy stored "Independence council
+                # has selected a new city manager" at 640 characters again.
+                self._second_opinion_on_the_body(url, result, capture)
+
             if selenium_result and selenium_result.get("content"):
                 # Selenium's own soup extraction is the LAST resort, so it
                 # fills only what is still missing after the capture was

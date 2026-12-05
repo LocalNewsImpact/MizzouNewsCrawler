@@ -179,3 +179,30 @@ class TestTheBylineReaderUsesTheSecondOpening:
 
         source = inspect.getsource(extraction)
         assert source.count('other_parser=content.get("_second_body_head"),') == 2
+
+
+class TestTheBrowserPathAsksToo:
+    """The first deploy of the comparison did nothing for a logged-in fetch.
+
+    A credentialed host is fetched through the browser, and its capture is
+    parsed in `_run_selenium_extraction`, not in `extract_content`'s HTTP
+    cascade where the second opinion was added. The city manager story was
+    stored at 640 characters a second time.
+    """
+
+    def test_the_capture_gets_the_second_opinion(self):
+        source = inspect.getsource(ContentExtractor._run_selenium_extraction)
+        parsed = source.index(
+            "capture_result = self._parse_with_mcmetadata(url, capture)"
+        )
+        asked = source.index("self._second_opinion_on_the_body(url, result, capture)")
+        own = source.index("Selenium's own soup extraction is the LAST resort")
+        assert parsed < asked < own
+
+    def test_both_paths_ask(self):
+        assert "self._second_opinion_on_the_body(" in inspect.getsource(
+            ContentExtractor.extract_content
+        )
+        assert "self._second_opinion_on_the_body(" in inspect.getsource(
+            ContentExtractor._run_selenium_extraction
+        )
