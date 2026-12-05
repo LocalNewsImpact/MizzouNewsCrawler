@@ -657,10 +657,18 @@ jobs:
           exit 1
 
       - name: Configure kubectl
-        run: |
-          gcloud container clusters get-credentials mizzou-cluster \
-            --zone=us-central1-a \
-            --project="$PROJECT"
+        uses: google-github-actions/get-gke-credentials@v3
+        with:
+          # The action writes a kubeconfig that carries the access token itself.
+          # `gcloud container clusters get-credentials` writes one that calls
+          # gke-gcloud-auth-plugin -> `gcloud config config-helper` on every
+          # kubectl command, and on 2026-12-05 that helper crashed on the
+          # runner image 20261129 ("'Credentials' object has no attribute
+          # 'private_key_id'") after every image had built: the deploy of
+          # a6414311 failed twice at Apply Manifests with nothing changed in
+          # this file since its last success.
+          cluster_name: mizzou-cluster
+          location: us-central1-a
 
       - name: Render the migration job
         env:
@@ -933,9 +941,14 @@ jobs:
                  "key should supply one."
             exit 1
           fi
-          gcloud container clusters get-credentials mizzou-cluster \
-            --zone=us-central1-a \
-            --project="$PROJECT"
+
+      - name: Get cluster credentials
+        uses: google-github-actions/get-gke-credentials@v3
+        with:
+          # Token in the kubeconfig, not the gcloud helper; see the migration
+          # job's Configure kubectl step for the failure this avoids.
+          cluster_name: mizzou-cluster
+          location: us-central1-a
 
       - name: Apply the manifests
         env:

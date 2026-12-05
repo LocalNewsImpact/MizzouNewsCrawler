@@ -65,7 +65,11 @@ INFRA = re.compile(
     # "session cookies added" on 2026-09-20 and every one was from this family:
     # _cc_id and panoramaId (Lotame), _pubcid (Prebid), connectId (LiveRamp).
     r"|_cc_id|_pubcid|_pubcid_cst|connectId|panoramaId|panoramaIdType|"
-    r"brandcdn_uid|nvq_hid|_sharedID|_lr_env|pbjs|cto_bundle|IDE|_ttp)",
+    r"brandcdn_uid|nvq_hid|_sharedID|_lr_env|pbjs|cto_bundle|IDE|_ttp"
+    # Audigent (`au/...`, `_au_1d`), Hadron, ID5 and Infolinks: every web-storage
+    # key www.examiner.net's login "added" on 2026-12-05 was one of these.
+    r"|_au_|au/|auEids|auHadronId|auHaloId|hadronId|id5id|il_cuid|pitc$|"
+    r"__infoLinks)",
     re.I,
 )
 
@@ -314,6 +318,9 @@ def witness(extractor, host: str) -> dict:
     # observations are of the same page.
     trigger_before = _visible(driver, trigger)
 
+    # After the `before` snapshots, so the recorder's own key is in neither.
+    install_answer_recorder(driver)
+
     login_url = cfg.get("login_url")
     if login_url:
         t0 = time.time()
@@ -344,7 +351,11 @@ def witness(extractor, host: str) -> dict:
         performance = []
     responses = network_responses(performance)
     # Read while the login's document is still the current one; see auth_answers.
-    answers = auth_answers(driver, performance, bare)
+    # The recorder's copy is read here, on whatever origin the login was made
+    # from, and again after the return trip: sessionStorage is per origin.
+    answers = merge_answers(
+        recorded_answers(driver, bare), auth_answers(driver, performance, bare)
+    )
     # Redirects are invisible to responseReceived, and the eType 302 is the only
     # thing that proves that login worked.
     redirects = network_redirects(performance)
@@ -372,6 +383,11 @@ def witness(extractor, host: str) -> dict:
         # trip failed, rather than throwing away a login that may have worked.
         logger.warning("could not return to %s; the cookie diff is void", origin)
     cookies_after = first_party_cookies(_cookies(driver), bare)
+    if returned_to_origin:
+        answers = merge_answers(
+            recorded_answers(driver, bare) + [a for a in answers if a["answer"]],
+            [a for a in answers if not a["answer"]],
+        )
     storage_added, storage_changed = storage_evidence(
         storage_before, storage_keys(driver) if returned_to_origin else {}
     )
@@ -424,6 +440,130 @@ return out;
 """
 
 
+#: Where the in-page recorder keeps what it saw. sessionStorage, because it
+#: survives the navigation a login ends with and dies with the tab.
+ANSWER_KEY = "__witness_answers"
+
+#: Records the status and body of the page's own auth-like XHR and fetch calls.
+#:
+#: `Network.getResponseBody` cannot do this job. Chrome drops a response body
+#: with the document that requested it, and a login's last act is to navigate:
+#: on www.examiner.net both the login page and `croad-auth/login` came back
+#: "body no longer available". So the answer is copied inside the page, at the
+#: moment it arrives. The body goes no further than this browser: it is
+#: summarised by `answer_summary` (key names and verdict fields) and removed.
+HOOK_JS = """
+(() => {
+  if (window.__witnessHooked) { return; }
+  window.__witnessHooked = true;
+  const KEY = "__witness_answers";
+  const WANT = /login|signin|sign_in|auth|session|token|account|user/i;
+  const ASSET = /\\.(js|css|png|gif|jpe?g|svg|woff2?|ico|mp4)(\\?|$)/i;
+  const keep = (url, status, body) => {
+    try {
+      if (!WANT.test(url) || ASSET.test(url)) { return; }
+      const seen = JSON.parse(sessionStorage.getItem(KEY) || "[]");
+      if (seen.length >= 10) { return; }
+      seen.push({url: String(url), status: status, body: String(body || "").slice(0, 20000)});
+      sessionStorage.setItem(KEY, JSON.stringify(seen));
+    } catch (e) {}
+  };
+  try {
+    const realFetch = window.fetch;
+    if (realFetch) {
+      window.fetch = function (...args) {
+        const sent = realFetch.apply(this, args);
+        try {
+          sent.then((res) => {
+            const url = res.url || String((args[0] && args[0].url) || args[0]);
+            res.clone().text().then((t) => keep(url, res.status, t)).catch(() => {});
+          }).catch(() => {});
+        } catch (e) {}
+        return sent;
+      };
+    }
+  } catch (e) {}
+  try {
+    const realOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+      this.addEventListener("load", () => {
+        let body = "";
+        try { body = this.responseType === "" || this.responseType === "text" ? this.responseText : JSON.stringify(this.response); } catch (e) {}
+        keep(this.responseURL || url, this.status, body);
+      });
+      return realOpen.call(this, method, url, ...rest);
+    };
+  } catch (e) {}
+})();
+"""
+
+
+def install_answer_recorder(driver) -> bool:
+    """Record auth answers in every document from here on, this one included."""
+    installed = False
+    try:
+        driver.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument", {"source": HOOK_JS}
+        )
+        installed = True
+    except Exception:
+        pass
+    try:
+        # A modal login never loads a new document, so the current one is hooked
+        # too. The guard in HOOK_JS makes the second arrival a no-op.
+        driver.execute_script(HOOK_JS)
+        installed = True
+    except Exception:
+        pass
+    return installed
+
+
+def recorded_answers(driver, site: str) -> list[dict]:
+    """Take what the recorder saw in the CURRENT origin, summarised, and clear it.
+
+    sessionStorage is per origin, so this is called where the login was made and
+    again on the publisher's origin. The stored bodies are removed as they are
+    read and only `answer_summary` of each leaves this function.
+    """
+    from src.crawler.browser_status import answer_summary
+
+    try:
+        raw = driver.execute_script(
+            "const v = sessionStorage.getItem(arguments[0]);"
+            "sessionStorage.removeItem(arguments[0]); return v;",
+            ANSWER_KEY,
+        )
+    except Exception:
+        return []
+    try:
+        seen = json.loads(raw) if raw else []
+    except (ValueError, TypeError):
+        return []
+    label = _registrable(site)
+    out: list[dict] = []
+    for item in seen if isinstance(seen, list) else []:
+        url = str((item or {}).get("url") or "")
+        if not url or not _first_party(url, label):
+            continue
+        summary = answer_summary(item.get("body"))
+        if summary.get("type") != "json":
+            # A login page answering with HTML says nothing a status does not.
+            continue
+        out.append({"status": item.get("status"), "url": url[:140], "answer": summary})
+    return out
+
+
+def merge_answers(recorded: list[dict], from_cdp: list[dict]) -> list[dict]:
+    """In-page answers first; a CDP entry only where the page recorded nothing."""
+    have: set[str] = set()
+    merged: list[dict] = []
+    for item in list(recorded) + list(from_cdp):
+        if item["url"] not in have:
+            merged.append(item)
+            have.add(item["url"])
+    return merged[:10]
+
+
 def storage_keys(driver) -> dict[str, str]:
     """`local:<key>` / `session:<key>` -> a length-only fingerprint. Never a value.
 
@@ -447,6 +587,8 @@ def storage_evidence(
 
     def kept(key: str) -> bool:
         name = key.split(":", 1)[-1]
+        if not name or name == ANSWER_KEY:
+            return False
         return not (NOISE.match(name) or INFRA.match(name))
 
     added = sorted(k for k in after if k not in before and kept(k))

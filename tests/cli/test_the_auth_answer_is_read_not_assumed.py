@@ -190,3 +190,130 @@ class TestTheWitnessUsesThem:
         report = inspect.getsource(vl.handle_validate_login_command)
         assert "answer_refuses(" in report
         assert "browser storage added" in report
+
+
+class RecorderDriver:
+    """A browser whose sessionStorage holds what the in-page recorder kept."""
+
+    def __init__(self, kept: list[dict] | None = None):
+        self.kept = json.dumps(kept) if kept is not None else None
+        self.cdp: list[str] = []
+        self.scripts: list[str] = []
+
+    def execute_cdp_cmd(self, method: str, params: dict) -> dict:
+        self.cdp.append(method)
+        return {}
+
+    def execute_script(self, script: str, *args):
+        self.scripts.append(script)
+        if "removeItem" in script:
+            kept, self.kept = self.kept, None
+            return kept
+        return None
+
+
+class TestTheAnswerIsRecordedInThePage:
+    """www.examiner.net, second run: both bodies were "no longer available"."""
+
+    URL = "https://www.examiner.net/wp-json/croad-auth/login"
+
+    def test_the_recorder_is_installed_for_new_documents_and_this_one(self):
+        driver = RecorderDriver()
+        assert vl.install_answer_recorder(driver) is True
+        assert driver.cdp == ["Page.addScriptToEvaluateOnNewDocument"]
+        assert driver.scripts == [vl.HOOK_JS]
+
+    def test_the_recorder_wraps_fetch_and_xhr_and_keeps_to_session_storage(self):
+        assert "window.fetch = function" in vl.HOOK_JS
+        assert "XMLHttpRequest.prototype.open = function" in vl.HOOK_JS
+        assert "sessionStorage.setItem(KEY" in vl.HOOK_JS
+        assert vl.ANSWER_KEY in vl.HOOK_JS
+
+    def test_a_recorded_body_leaves_as_a_summary_and_is_removed(self):
+        driver = RecorderDriver(
+            [
+                {
+                    "url": self.URL,
+                    "status": 200,
+                    "body": '{"success": true, "jwt": "S3CRET"}',
+                }
+            ]
+        )
+        got = vl.recorded_answers(driver, "examiner.net")
+        assert got == [
+            {
+                "status": 200,
+                "url": self.URL,
+                "answer": {
+                    "type": "json",
+                    "keys": ["jwt", "success"],
+                    "said": {"success": True},
+                },
+            }
+        ]
+        assert "S3CRET" not in json.dumps(got)
+        assert driver.kept is None
+
+    def test_a_third_party_call_and_an_html_answer_are_dropped(self):
+        driver = RecorderDriver(
+            [
+                {
+                    "url": "https://id5-sync.com/user/token",
+                    "status": 200,
+                    "body": '{"ok": true}',
+                },
+                {
+                    "url": "https://www.examiner.net/login/",
+                    "status": 200,
+                    "body": "<html>",
+                },
+            ]
+        )
+        assert vl.recorded_answers(driver, "examiner.net") == []
+
+    def test_nothing_recorded_is_not_an_error(self):
+        assert vl.recorded_answers(RecorderDriver(), "examiner.net") == []
+
+    def test_the_page_copy_wins_over_a_dropped_cdp_body(self):
+        page = [{"status": 200, "url": self.URL, "answer": {"said": {"success": True}}}]
+        cdp = [
+            {"status": 200, "url": self.URL, "answer": None},
+            {"status": 200, "url": "https://www.examiner.net/login/", "answer": None},
+        ]
+        merged = vl.merge_answers(page, cdp)
+        assert merged[0]["answer"] == {"said": {"success": True}}
+        assert [m["url"] for m in merged] == [
+            self.URL,
+            "https://www.examiner.net/login/",
+        ]
+
+    def test_the_recorder_key_and_ad_vendor_keys_are_not_storage_evidence(self):
+        after = {
+            f"session:{vl.ANSWER_KEY}": "len=90",
+            "local:": "len=0",
+            "local:au/sid": "len=12",
+            "local:hadronId": "len=40",
+            "local:id5id_v2_6636155534542305": "len=300",
+            "local:il_cuid": "len=20",
+            "local:__infoLinksLIResolveResult": "len=5",
+            "local:auEids": "len=9",
+            "local:croad_session": "len=64",
+        }
+        assert vl.storage_evidence({}, after) == (["local:croad_session"], [])
+
+    def test_the_audigent_cookie_is_infrastructure(self):
+        session, infra = vl.partition_evidence(
+            ["_au_1d@examiner.net", "gc_session_id@www.examiner.net"]
+        )
+        assert session == ["gc_session_id@www.examiner.net"]
+        assert infra == ["_au_1d@examiner.net"]
+
+    def test_the_witness_installs_it_after_the_before_snapshot_and_reads_it_twice(self):
+        source = inspect.getsource(vl.witness)
+        assert source.index("storage_before = storage_keys(driver)") < source.index(
+            "install_answer_recorder(driver)"
+        )
+        assert source.index("install_answer_recorder(driver)") < source.index(
+            "driver.get(login_url)"
+        )
+        assert source.count("recorded_answers(driver, bare)") == 2
