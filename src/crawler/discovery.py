@@ -552,9 +552,17 @@ class NewsDiscovery:
             )
             # Fall through to fallback session
         except requests.exceptions.RequestException as e:
-            self._report_router_result(
-                domain, router_proxy, success=False, reason=str(e)[:200]
+            self._record_router_outcome(
+                domain, router_proxy, error=e, reason=str(e)[:200]
             )
+            # A proxy that is not there is the one transport failure worth
+            # asking again for, through the other proxy. This route recorded
+            # it and gave up, while a 403 was retried.
+            retried = self._retry_when_the_proxy_is_unreachable(
+                url, domain, router_proxy, router_proxies, e, timeout
+            )
+            if retried is not None:
+                return retried
             # Non-SSL errors should propagate normally
             raise
 
@@ -628,6 +636,15 @@ class NewsDiscovery:
             getattr(router_proxy, "value", router_proxy),
         )
         self._report_router_result(domain, router_proxy, success=False, reason=reason)
+
+        # One rule for when a route asks again through the other proxy. A
+        # rate limit is recorded and left there: this used to answer a 429
+        # by repeating the request from the second address.
+        if not proxy_router.moves_to_the_other_proxy(
+            proxy_router.BLOCKED, response.status_code
+        ):
+            self._note_capture_diagnosis(url, getattr(response, "text", None))
+            return response
 
         alt_proxies, alt_proxy = self._alternate_proxies_for_domain(
             router_proxy, router_proxies
@@ -823,6 +840,34 @@ class NewsDiscovery:
             domain, service="newscrawler"
         )
         return proxies, router_proxy
+
+    def _retry_when_the_proxy_is_unreachable(
+        self, url, domain, router_proxy, router_proxies, error, timeout
+    ):
+        """The response through the other proxy, or None to let the error go."""
+        outcome = proxy_router.outcome_of(error=error)
+        if not proxy_router.moves_to_the_other_proxy(outcome):
+            return None
+        alt_proxies, alt_proxy = self._alternate_proxies_for_domain(
+            router_proxy, router_proxies
+        )
+        if alt_proxies is None:
+            return None
+        logger.info(
+            "Retrying %s via %s: %s could not be reached",
+            url,
+            getattr(alt_proxy, "value", alt_proxy),
+            getattr(router_proxy, "value", router_proxy),
+        )
+        try:
+            response = self.session.get(url, timeout=timeout, proxies=alt_proxies)
+        except requests.exceptions.RequestException as exc:
+            self._record_router_outcome(
+                domain, alt_proxy, error=exc, reason=str(exc)[:200]
+            )
+            return None
+        self._record_router_outcome(domain, alt_proxy, status=response.status_code)
+        return response
 
     def _record_router_outcome(
         self, domain, router_proxy, status=None, error=None, reason=None
