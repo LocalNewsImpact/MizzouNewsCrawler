@@ -454,6 +454,31 @@ def outcome_of(status: Optional[int] = None, error: object = None) -> str:
     return ERROR
 
 
+#: A rate limit is "slow down", not "not from this address". Coming back
+#: at once from a second address is the opposite of slowing down, so a 429
+#: backs the proxy off for that publisher and the request is not repeated
+#: through the other one.
+STAYS_ON_ITS_PROXY = frozenset({429})
+
+
+def moves_to_the_other_proxy(outcome: str, status: Optional[int] = None) -> bool:
+    """Whether this outcome is a reason to ask again through the other proxy.
+
+    The one rule for every route. There were five (audit, 2026-12-06): the
+    browser switched on a 403 only; discovery on 403, 406, 429 and 451; the
+    unblock rung on any challenge; the HTTP session never within a run; the
+    relay on a failed connection. Now:
+
+        unreachable                the proxy is not there: always
+        blocked by 403, 406, 451   refused at this address: yes
+        blocked by 429             told to slow down: no
+        anything else              no
+    """
+    if outcome == UNREACHABLE:
+        return True
+    return outcome == BLOCKED and status not in STAYS_ON_ITS_PROXY
+
+
 def _proxy_doc_id(proxy: RouterProxy) -> str:
     """The proxy's own record, beside its per-publisher ones. `*` cannot be a
     publisher key, so the two never collide."""

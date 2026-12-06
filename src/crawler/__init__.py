@@ -2903,7 +2903,12 @@ class ContentExtractor:
             outcome,
             reason=f"browser navigation answered HTTP {nav_status}",
         )
-        return nav_status == 403 and fail_over(host)
+        # One rule for when a route asks again through the other proxy
+        # (`proxy_router.moves_to_the_other_proxy`): a refusal at this
+        # address, not a rate limit. This route used to switch on 403 only.
+        return proxy_router.moves_to_the_other_proxy(outcome, nav_status) and fail_over(
+            host
+        )
 
     def _navigate_after_failover(self, driver, url: str):
         """Load ``url`` again through the Squid the session failed over to.
@@ -4900,12 +4905,20 @@ class ContentExtractor:
             # that could not be reached is marked down for every publisher; a
             # refusal backs it off for this one; the publisher's own 5xx says
             # nothing. Every failure here used to count against the proxy.
+            outcome = proxy_router.outcome_of(http_status, error=e)
             self._record_proxy_outcome(
                 domain,
                 self.domain_router_proxy.get(domain),
-                proxy_router.outcome_of(http_status, error=e),
+                outcome,
                 reason=str(e)[:200],
             )
+            # The proxy is chosen when the session is built and kept with it.
+            # Where the outcome is a reason to move, the session is dropped so
+            # the next request for this publisher asks the router again --
+            # which now knows. This route recorded the failure and went on
+            # sending through the same proxy for the rest of the run.
+            if proxy_router.moves_to_the_other_proxy(outcome, http_status):
+                self._forget_domain_session(domain)
             self._handle_connection_error_with_proxy_escalation(domain, e)
             raise
 
@@ -7172,11 +7185,7 @@ class ContentExtractor:
                         "signing in again before judging the page",
                         domain,
                     )
-                    ContentExtractor._authenticated_domains.discard(
-                        self._bare_host(domain)
-                    )
-                    self._ensure_authenticated(driver, domain)
-                    if self._confirm_session(driver, url) == "lapsed":
+                    if not self._sign_in_again_and_return_to(driver, domain, url):
                         logger.warning(
                             "Session for %s still not held after signing in "
                             "again; refusing the fetch rather than storing "
@@ -7184,7 +7193,15 @@ class ContentExtractor:
                             domain,
                         )
                         self._last_capture_rejection = "session_lapsed"
-                        return True
+                        # REFUSED, AND THE CALLER IS TOLD. This returned True,
+                        # so the page the browser was left on was read and
+                        # parsed as the story, with the rejection recorded in
+                        # a flag nothing reads after this point. False is "no
+                        # page"; the flag below is what leaves the link owing
+                        # a fetch without charging it a failed one, exactly as
+                        # a login refused before the navigation does.
+                        self.refused_without_session = True
+                        return False
                 if self._logged_in_page_withheld_the_story(driver, url):
                     self._last_capture_rejection = "session_got_no_story"
                 return True
@@ -7278,6 +7295,48 @@ class ContentExtractor:
 
         except Exception as e:
             logger.debug(f"Human behavior simulation failed: {e}")
+
+    def _sign_in_again_and_return_to(self, driver, domain: str, url: str) -> bool:
+        """Sign in once more after a session lapsed, and go back to the story.
+
+        True when the session is held again AND the browser is on ``url``.
+
+        TWO THINGS THIS USED TO GET WRONG (audit, 2026-12-06).
+
+        It did not go back. A login ends on the publisher's account page, or
+        its home page, or the login form itself; the code that follows reads
+        whatever page the browser is on and parses it as the story. After a
+        successful re-login that page was never the story.
+
+        And it could make no attempt at all. `_ensure_authenticated` allows
+        `_MAX_AUTH_ATTEMPTS` per driver per host; a host that needed both to
+        sign in the first time had none left, so "signing in again" tried
+        nothing and recorded a login failure against a publisher that had not
+        refused anything. The lapse earns exactly one fresh attempt.
+        """
+        host = self._bare_host(domain)
+        ContentExtractor._authenticated_domains.discard(host)
+        ContentExtractor._auth_failed_domains.discard(host)
+        ContentExtractor._auth_attempts[host] = ContentExtractor._MAX_AUTH_ATTEMPTS - 1
+        if not self._ensure_authenticated(driver, domain):
+            return False
+        # Back to the story: a request to the publisher like any other.
+        self._wait_for_publisher(url)
+        try:
+            driver.get(url)
+            WebDriverWait(driver, 15).until(
+                EC.presence_of_element_located((By.TAG_NAME, "body"))
+            )
+            try:
+                driver.execute_script("window.stop();")
+            except Exception:  # noqa: BLE001 - already finished loading
+                pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not return to %s after signing in again: %s", url, exc
+            )
+            return False
+        return self._confirm_session(driver, url) != "lapsed"
 
     @without_implicit_wait
     def _try_close_modals(self, driver, url: str) -> bool:

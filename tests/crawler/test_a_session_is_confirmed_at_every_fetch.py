@@ -218,7 +218,7 @@ class TestTheFetchPathUsesIt:
 
     def test_it_signs_in_again_before_refusing(self):
         body = self._body("_navigate_with_human_behavior")
-        relogin = body.index("_ensure_authenticated(driver, domain)")
+        relogin = body.index("self._sign_in_again_and_return_to(driver, domain, url)")
         refuse = body.index('"session_lapsed"')
         assert relogin < refuse
 
@@ -226,8 +226,10 @@ class TestTheFetchPathUsesIt:
         """Not a loop. A second lapse on the same fetch means the LOGIN is wrong,
         and retrying spends attempts at a publisher who is refusing us."""
         body = self._body("_navigate_with_human_behavior")
-        assert body.count("_ensure_authenticated(driver, domain)") == 1
+        assert body.count("_sign_in_again_and_return_to(") == 1
         assert '"session_lapsed"' in body
+        again = self._body("_sign_in_again_and_return_to")
+        assert again.count("_ensure_authenticated(driver, domain)") == 1
 
     def test_the_stale_domain_is_forgotten_before_signing_in_again(self):
         """`_ensure_authenticated` returns early for a host already in the set.
@@ -235,7 +237,7 @@ class TestTheFetchPathUsesIt:
         Without discarding it first the re-login would be a no-op and the fetch
         would be refused on a session that could have been recovered.
         """
-        body = self._body("_navigate_with_human_behavior")
+        body = self._body("_sign_in_again_and_return_to")
         discard = body.index("_authenticated_domains.discard")
         relogin = body.index("_ensure_authenticated(driver, domain)")
         assert discard < relogin
