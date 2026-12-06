@@ -83,18 +83,33 @@ def _events(entries: list[dict], method: str = RESPONSE_EVENT) -> Any:
 def document_status(entries: list[dict]) -> tuple[int | None, str | None]:
     """Return (status, final_url) for the navigation, or (None, None).
 
-    The LAST document response wins. A 301 to the article reports 200 and the
-    article's URL, which is what a caller wants to record -- and a 301 to a
-    fallback page reports that page, which is what a caller needs to refuse.
+    The LAST document response OF THE PAGE'S OWN FRAME wins. A 301 to the
+    article reports 200 and the article's URL, which is what a caller wants to
+    record -- and a 301 to a fallback page reports that page, which is what a
+    caller needs to refuse.
+
+    An iframe loads a document too. On 2026-12-06 three Richmond Daily News
+    stories were each logged as "followed ... to
+    https://router.infolinks.com/usync/manage", an ad network's cookie-sync
+    frame, because it was the last document to arrive. The page had not gone
+    anywhere. The first document response names the frame that was navigated;
+    a document in any other frame is furniture. An event with no `frameId`
+    (older Chrome, hand-made logs) is taken as the page's own.
     """
     status: int | None = None
     final_url: str | None = None
+    page_frame: str | None = None
     for params in _events(entries):
         response = params.get("response") or {}
         if params.get("type") != DOCUMENT_TYPE:
             continue
         code = response.get("status")
         if not isinstance(code, int):
+            continue
+        frame = params.get("frameId")
+        if page_frame is None:
+            page_frame = frame
+        elif frame is not None and frame != page_frame:
             continue
         status, final_url = code, response.get("url")
     return status, final_url
