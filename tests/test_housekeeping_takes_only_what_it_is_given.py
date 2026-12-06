@@ -88,12 +88,18 @@ def stages():
     return {t["name"]: t for t in template["spec"]["templates"]}
 
 
+def _what_it_runs(container: dict) -> str:
+    """The command and, where the command is a shell, the script it is given.
+    Reading `command` alone would see `/bin/bash -c` and check nothing."""
+    return " ".join([*container["command"], *(container.get("args") or [])])
+
+
 @pytest.mark.parametrize("stage", ["extraction-step", "classify-step", "enrich-step"])
 def test_every_working_stage_is_told_which_records(stages, stage):
     """The command each stage runs must read `pipeline_rework`. A stage
     invoked without `--rework` selects by status alone, which is the
     whole backlog."""
-    command = " ".join(stages[stage]["container"]["command"])
+    command = _what_it_runs(stages[stage]["container"])
     assert "--rework" in command, (
         f"{stage} runs without --rework, so it takes every record at its "
         "status rather than the ones a decision rewound"
@@ -265,7 +271,7 @@ def test_no_stage_runs_a_bare_sweeping_command(stages):
         container = stage.get("container")
         if not container:
             continue
-        command = " ".join(container["command"])
+        command = _what_it_runs(container)
         if "apply-manual" in command:
             assert " run " not in f" {command} "
             continue

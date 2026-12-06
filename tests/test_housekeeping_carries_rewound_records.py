@@ -150,7 +150,9 @@ def test_extraction_and_classification_are_not_dataset_scoped(by_name):
 
 
 def test_each_stage_runs_the_command_it_claims(by_name):
-    assert "extract" in by_name["extraction-step"]["container"]["command"]
+    # The fetch runs under the browser wrapper, so its command is a script.
+    script = "\n".join(by_name["extraction-step"]["container"]["args"])
+    assert "python -m src.cli.cli_modular extract" in script
     assert "analyze" in by_name["classify-step"]["container"]["command"]
     enrich = by_name["enrich-step"]["container"]["command"]
     assert "backfill" in enrich and "run" not in enrich
