@@ -111,3 +111,35 @@ def test_every_declared_input_is_passed_by_both_passes():
     for step_name in ("extract", "extract-credentialed"):
         passed = {p["name"] for p in _step(step_name)["arguments"]["parameters"]}
         assert declared - passed == set(), step_name
+
+
+def _housekeeping_inputs() -> dict:
+    template = _template("housekeeping-workflow.yaml", "housekeeping")
+    return {p["name"]: p.get("value") for p in template["inputs"]["parameters"]}
+
+
+def _batches(step_name: str) -> str:
+    got = {p["name"]: p["value"] for p in _step(step_name)["arguments"]["parameters"]}
+    return got["batches"]
+
+
+def test_the_logged_in_pass_has_its_own_batch_count():
+    """8 batches was 40 minutes and 14 stories of a 3-hour window
+    (news-housekeeping-1796580000, 2026-12-06)."""
+    assert _batches("extract") == "{{inputs.parameters.extract-batches}}"
+    assert (
+        _batches("extract-credentialed")
+        == "{{inputs.parameters.extract-credentialed-batches}}"
+    )
+
+
+def test_the_logged_in_pass_fits_inside_the_runs_deadline():
+    """Measured: 5 minutes a batch. With about 25 minutes of other steps the
+    run must end before the cron's deadline, or classify and enrich are cut
+    off and the re-fetched stories wait for the next run."""
+    inputs = _housekeeping_inputs()
+    batches = int(inputs["extract-credentialed-batches"])
+    cron = yaml.safe_load((ARGO / "housekeeping-cronworkflow.yaml").read_text())
+    deadline = cron["spec"]["workflowSpec"]["activeDeadlineSeconds"]
+    assert batches > int(inputs["extract-batches"])
+    assert batches * 5 * 60 + 25 * 60 <= deadline - 15 * 60
