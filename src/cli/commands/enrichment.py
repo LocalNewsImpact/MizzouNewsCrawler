@@ -9,6 +9,7 @@ Subcommands per docs/BACKFIELD_IMPLEMENTATION.md Phase 5:
   enrich status     [--dataset SLUG]
   enrich reprocess  --dataset SLUG --profile-version N [--dry-run]
   enrich rescope    --dataset SLUG [--limit N] [--dry-run]
+  enrich place-venues --dataset SLUG [--since D] [--until D] [--dry-run]
 
 --dry-run resolves candidates, prints the plan and projected cost, and makes no
 model call and no write. The spend ceiling (ENRICHMENT_SPEND_CEILING_USD) is
@@ -137,6 +138,20 @@ def add_enrichment_parser(subparsers):
     )
     restore.add_argument("--limit", type=int, default=None)
     restore.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would be written and write nothing",
+    )
+
+    venues = actions.add_parser(
+        "place-venues",
+        help="Place regional stories that name one addressed venue (no model calls)",
+    )
+    venues.add_argument("--dataset", required=True, help="dataset slug")
+    venues.add_argument("--since", help="publish_date >= this (YYYY-MM-DD)")
+    venues.add_argument("--until", help="publish_date < this (YYYY-MM-DD)")
+    venues.add_argument("--limit", type=int, default=None)
+    venues.add_argument(
         "--dry-run",
         action="store_true",
         help="report what would be written and write nothing",
@@ -362,6 +377,27 @@ def handle_enrichment_command(args) -> int:
                     f"  named in the story          : {counts['named']}\n"
                     f"  an institution sits there   : {counts['institution']}\n"
                     f"  written                     : {counts['written']}"
+                    + ("\n(dry run — nothing written)" if args.dry_run else "")
+                )
+                return 0
+
+            if action == "place-venues":
+                from src.enrichment import place_venues
+
+                counts = place_venues.place(
+                    session,
+                    args.dataset,
+                    since=args.since,
+                    until=args.until,
+                    limit=args.limit,
+                    dry_run=args.dry_run,
+                )
+                print(
+                    f"regional, no point, an addressed venue: {counts['read']}\n"
+                    f"  the rule places                      : {counts['placeable']}\n"
+                    f"    at the venue's town                : {counts.get('single_venue', 0)}\n"
+                    f"    at the venue's county              : {counts.get('single_venue_county', 0)}\n"
+                    f"  written                              : {counts['written']}"
                     + ("\n(dry run — nothing written)" if args.dry_run else "")
                 )
                 return 0
