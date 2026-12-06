@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any, Mapping, TypedDict
@@ -89,6 +90,7 @@ from src.utils.telemetry import (
 from src.utils.url_utils import normalize_url
 
 from ..models.database import DatabaseManager, safe_execute, safe_session_execute
+from . import proxy_router
 from .proxy_config import get_proxy_manager
 
 logger = logging.getLogger(__name__)
@@ -603,7 +605,13 @@ class NewsDiscovery:
         URLs from 11 of them. Nothing about those sites had changed.
         """
         if response.status_code not in BLOCKED_STATUS_CODES:
-            self._report_router_result(domain, router_proxy, success=True)
+            # Read by the router's one table: a page that came back is the
+            # proxy working; a 404 or the publisher's own 5xx says nothing
+            # about the proxy either way. Both used to be recorded as a
+            # success here, and a 503 as a failure on the browser route.
+            self._record_router_outcome(
+                domain, router_proxy, status=response.status_code
+            )
             # An error page has no links by nature: diagnosing a 404 from an
             # RSS probe (/feed, /rss.xml) as "needs a browser" was 21 of the
             # 22 such warnings on the 2026-08-11 batch.
@@ -816,16 +824,39 @@ class NewsDiscovery:
         )
         return proxies, router_proxy
 
-    def _report_router_result(self, domain, router_proxy, success, reason=None):
+    def _record_router_outcome(
+        self, domain, router_proxy, status=None, error=None, reason=None
+    ):
+        """Write an attempt down by the router's one rule
+        (`proxy_router.outcome_of` / `record`)."""
         proxy_manager = getattr(self, "proxy_manager", None)
         if proxy_manager is None:
             return
-        proxy_manager.report_domain_result(
+        proxy_manager.record_domain_outcome(
             domain,
             router_proxy,
-            success=success,
+            proxy_router.outcome_of(status, error=error),
             reason=reason,
             service="newscrawler",
+        )
+
+    def _report_router_result(self, domain, router_proxy, success, reason=None):
+        """A success, or a failure described by `reason` ("HTTP 403", or the
+        text of the error). Kept for its callers; the reading is the router's.
+        """
+        if success:
+            self._record_router_outcome(domain, router_proxy, status=200)
+            return
+        status = None
+        found = re.match(r"HTTP (\d{3})\b", reason or "")
+        if found:
+            status = int(found.group(1))
+        self._record_router_outcome(
+            domain,
+            router_proxy,
+            status=status,
+            error=None if found else (reason or "error"),
+            reason=reason,
         )
 
     def _create_db_manager(self) -> DatabaseManager:

@@ -45,6 +45,19 @@ _client = None
 _client_failed = False
 _lock = threading.Lock()
 
+#: How long a proxy that could not be reached is avoided for EVERY publisher.
+#: Short on purpose: a tunnel that drops usually comes back, and the next
+#: request through it after this either succeeds (clearing the mark) or
+#: fails (renewing it).
+_PROXY_DOWN_SECONDS = int(os.getenv("PROXY_ROUTER_DOWN_SECONDS", "600"))
+
+#: How long this process trusts its last read of a proxy's own record, so
+#: asking "is the proxy down" does not cost a Firestore read per request.
+_PROXY_STATE_TTL_SECONDS = 30
+
+#: proxy value -> (read at, down until or None)
+_proxy_state: dict = {}
+
 
 class RouterProxy(Enum):
     """Proxies the router is allowed to choose between.
@@ -161,6 +174,7 @@ def reset_client_cache() -> None:
     with _lock:
         _client = None
         _client_failed = False
+        _proxy_state.clear()
 
 
 def _doc_id(proxy: RouterProxy, domain: str) -> str:
@@ -200,6 +214,11 @@ def get_proxy_for(domain: str, service: str = "unknown") -> ProxyChoice:
             doc = collection.document(_doc_id(proxy, domain)).get()
             data = doc.to_dict() if doc.exists else {}
             blocked_until = data.get("blocked_until")
+            # A proxy that cannot be reached is unusable for every publisher,
+            # whatever this publisher's own record says about it.
+            down_until = _proxy_down_until(proxy, collection, now)
+            if down_until and (not blocked_until or down_until > blocked_until):
+                blocked_until = down_until
             candidates.append(
                 {
                     "proxy": proxy,
@@ -356,4 +375,214 @@ def report_result(
             domain,
             type(exc).__name__,
             exc,
+        )
+
+
+# --- one rule for what an attempt's outcome means --------------------------
+#
+# Every route that asks a publisher for a page reported to this router in its
+# own way (audit, 2026-12-06). A 429 was ignored by the HTTP session, a
+# failure for the browser, a failure with failover for discovery and a failure
+# after retries for URL verification. A 404 was a proxy failure on two routes,
+# a success on one and nothing on two. A proxy that could not be reached at
+# all was a failure against one publisher at a time, so every publisher found
+# the dead proxy for itself: on 2026-12-06 the campus Squid's tunnel was down
+# and its record showed no failure for any publisher since September.
+#
+# `outcome_of` is the one reading of a status or an error. `record` is the one
+# way to write it down.
+
+#: The publisher answered and the proxy carried it.
+OK = "ok"
+#: The publisher refused this egress: the proxy's standing with this publisher.
+BLOCKED = "blocked"
+#: The proxy itself could not be used. Nothing to do with the publisher.
+UNREACHABLE = "unreachable"
+#: The page is gone. Says nothing about the proxy.
+NOT_FOUND = "not_found"
+#: The publisher's own trouble, or something unclassified. Says nothing about
+#: the proxy.
+ERROR = "error"
+
+#: Statuses that mean "not from this address": forbidden, not acceptable,
+#: too many requests, unavailable for legal reasons.
+BLOCKED_STATUSES = frozenset({403, 406, 429, 451})
+NOT_FOUND_STATUSES = frozenset({404, 410})
+#: The proxy asking for credentials it was not given is the proxy's failure.
+PROXY_STATUSES = frozenset({407})
+
+#: What an error says when the proxy, not the publisher, was out of reach:
+#: `requests`' ProxyError and ConnectTimeout (the connection is to the proxy),
+#: and Chrome's net errors for the same thing.
+_UNREACHABLE_ERRORS = (
+    "proxyerror",
+    "connecttimeout",
+    "unable to connect to proxy",
+    "cannot connect to proxy",
+    "err_proxy_connection_failed",
+    "err_tunnel_connection_failed",
+    "err_empty_response",
+    "proxy unreachable",
+)
+
+
+def outcome_of(status: Optional[int] = None, error: object = None) -> str:
+    """What an attempt's status or error means, for every route.
+
+    An error is read before a status: an exception raised on the way to the
+    publisher has no status worth reading.
+    """
+    if error is not None:
+        names = " ".join(
+            cls.__name__ for cls in type(error).__mro__ if cls is not object
+        )
+        described = f"{names} {error}".lower()
+        if any(marker in described for marker in _UNREACHABLE_ERRORS):
+            return UNREACHABLE
+        if status is None:
+            return ERROR
+    if status is None:
+        return ERROR
+    if status in PROXY_STATUSES:
+        return UNREACHABLE
+    if status in BLOCKED_STATUSES:
+        return BLOCKED
+    if status in NOT_FOUND_STATUSES:
+        return NOT_FOUND
+    if 200 <= status < 400:
+        return OK
+    return ERROR
+
+
+def _proxy_doc_id(proxy: RouterProxy) -> str:
+    """The proxy's own record, beside its per-publisher ones. `*` cannot be a
+    publisher key, so the two never collide."""
+    return f"{proxy.value}__*"
+
+
+def _proxy_down_until(proxy: RouterProxy, collection, now: datetime):
+    """When this proxy may be tried again, or None if it is not marked down.
+
+    Read at most once per `_PROXY_STATE_TTL_SECONDS` per process. Any failure
+    to read is "not down": this is an optimization on top of the per-publisher
+    record and must not be able to stop a request.
+    """
+    cached = _proxy_state.get(proxy.value)
+    if cached and (now - cached[0]).total_seconds() < _PROXY_STATE_TTL_SECONDS:
+        down_until = cached[1]
+    else:
+        down_until = None
+        try:
+            doc = collection.document(_proxy_doc_id(proxy)).get()
+            data = doc.to_dict() if getattr(doc, "exists", False) else None
+            value = (data or {}).get("down_until") if isinstance(data, dict) else None
+            down_until = value if isinstance(value, datetime) else None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("proxy_router: proxy state read failed (%s)", exc)
+        _proxy_state[proxy.value] = (now, down_until)
+    return down_until if down_until and down_until > now else None
+
+
+def mark_proxy_down(
+    proxy: RouterProxy, reason: Optional[str] = None, service: str = "unknown"
+) -> None:
+    """This proxy could not be reached: stop choosing it, for every publisher,
+    for `_PROXY_DOWN_SECONDS`. Never raises."""
+    now = datetime.now(timezone.utc)
+    down_until = now + timedelta(seconds=_PROXY_DOWN_SECONDS)
+    _proxy_state[proxy.value] = (now, down_until)
+    client = _get_client()
+    if client is None:
+        return
+    try:
+        client.collection(_FIRESTORE_COLLECTION).document(_proxy_doc_id(proxy)).set(
+            {
+                "proxy_id": proxy.value,
+                "domain": "*",
+                "down_until": down_until,
+                "last_down_at": now,
+                "last_down_reason": (reason or "unreachable")[:200],
+                "updated_at": now,
+                "updated_by": service,
+            },
+            merge=True,
+        )
+        logger.warning(
+            "🚫 proxy_router: %s is down for every publisher for %ds (%s) -- "
+            "reported by %s",
+            proxy.value,
+            _PROXY_DOWN_SECONDS,
+            reason or "unreachable",
+            service,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "proxy_router: could not mark %s down (%s: %s)",
+            proxy.value,
+            type(exc).__name__,
+            exc,
+        )
+
+
+def _mark_proxy_up(proxy: RouterProxy, service: str) -> None:
+    """A request just went through a proxy this process had seen marked down."""
+    now = datetime.now(timezone.utc)
+    cached = _proxy_state.get(proxy.value)
+    if not cached or not cached[1]:
+        return
+    _proxy_state[proxy.value] = (now, None)
+    client = _get_client()
+    if client is None:
+        return
+    try:
+        client.collection(_FIRESTORE_COLLECTION).document(_proxy_doc_id(proxy)).set(
+            {"down_until": None, "updated_at": now, "updated_by": service}, merge=True
+        )
+        logger.info("proxy_router: %s is reachable again", proxy.value)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("proxy_router: could not clear %s (%s)", proxy.value, exc)
+
+
+def record(
+    domain: str,
+    proxy: Optional[RouterProxy],
+    outcome: str,
+    reason: Optional[str] = None,
+    service: str = "unknown",
+    **failure_details,
+) -> None:
+    """Write down an attempt's outcome. The one way every route does it.
+
+    ok            the publisher's record with this proxy is cleared
+    blocked       this proxy is backed off for this publisher
+    unreachable   the proxy is marked down for every publisher, and backed
+                  off for this one so the very next request goes elsewhere
+    not_found     nothing: a missing page says nothing about a proxy
+    error         nothing: neither does the publisher's own trouble
+
+    Never raises. ``failure_details`` are `report_result`'s optional
+    arguments (`protection_type`, `escalate_to_selenium`).
+    """
+    if proxy is None or not domain:
+        return
+    if outcome == OK:
+        _mark_proxy_up(proxy, service)
+        report_result(domain, proxy, success=True, service=service)
+    elif outcome == BLOCKED:
+        report_result(
+            domain,
+            proxy,
+            success=False,
+            reason=reason,
+            service=service,
+            **failure_details,
+        )
+    elif outcome == UNREACHABLE:
+        mark_proxy_down(proxy, reason, service)
+        report_result(
+            domain,
+            proxy,
+            success=False,
+            reason=reason or "proxy unreachable",
+            service=service,
         )

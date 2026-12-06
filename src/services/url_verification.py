@@ -411,10 +411,23 @@ class URLVerificationService:
         )
 
         def _report(success: bool, reason: str | None = None) -> None:
-            self.proxy_manager.report_domain_result(
+            # Read by the router's one table (`proxy_router.outcome_of`). A
+            # 404 on a link being verified is the link's answer, not the
+            # proxy's: it used to be recorded here as a proxy failure.
+            from src.crawler import proxy_router
+
+            if success:
+                outcome = proxy_router.OK
+            else:
+                found = re.match(r"HTTP (\d{3})\b", reason or "")
+                outcome = proxy_router.outcome_of(
+                    int(found.group(1)) if found else status_code,
+                    error=None if found else reason,
+                )
+            self.proxy_manager.record_domain_outcome(
                 domain,
                 router_proxy,
-                success=success,
+                outcome,
                 reason=reason,
                 service="newscrawler",
             )

@@ -85,6 +85,16 @@ def _discovery(session, *, routed=RouterProxy.HOME_SQUID, manager=None):
     d._report_router_result = lambda domain, proxy, success, reason=None: (
         d.reported.append((proxy, success, reason))
     )
+    # What was written for an answer that was not a block, by the router's
+    # one table: (proxy, outcome).
+    d.outcomes: list[tuple] = []
+
+    def _record(domain, proxy, status=None, error=None, reason=None):
+        from src.crawler import proxy_router
+
+        d.outcomes.append((proxy, proxy_router.outcome_of(status, error=error)))
+
+    d._record_router_outcome = _record
     d._note_capture_diagnosis = lambda url, html: None
     return d
 
@@ -108,7 +118,8 @@ class TestBlockedStatusIsReportedAsFailure:
 
         d._fetch_with_ssl_fallback("https://example.com/")
 
-        assert d.reported == [(RouterProxy.HOME_SQUID, True, None)]
+        assert d.outcomes == [(RouterProxy.HOME_SQUID, "ok")]
+        assert d.reported == []
 
     def test_404_is_not_treated_as_a_block(self):
         """The page is gone from every address -- retrying is pure waste."""
@@ -118,7 +129,10 @@ class TestBlockedStatusIsReportedAsFailure:
         response = d._fetch_with_ssl_fallback("https://example.com/")
 
         assert response.status_code == 404
-        assert d.reported == [(RouterProxy.HOME_SQUID, True, None)]
+        # Not a block, and not a success of the proxy either: a missing page
+        # says nothing about the address it was asked from.
+        assert d.outcomes == [(RouterProxy.HOME_SQUID, "not_found")]
+        assert d.reported == []
         assert len(session.calls) == 1
 
     def test_503_is_not_treated_as_a_block(self):

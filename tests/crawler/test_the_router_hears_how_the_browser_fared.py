@@ -57,20 +57,22 @@ def _extractor():
 
 
 def _reports(extractor):
+    """What was written, leaving out the outcomes the router ignores."""
     return [
-        (c.args[0], c.args[1], c.kwargs["success"])
-        for c in extractor.proxy_manager.report_domain_result.call_args_list
+        (c.args[0], c.args[1], c.args[2])
+        for c in extractor.proxy_manager.record_domain_outcome.call_args_list
+        if c.args[2] in ("ok", "blocked", "unreachable")
     ]
 
 
 class TestTheOutcomeIsReported:
-    @pytest.mark.parametrize("status", [403, 429, 503])
+    @pytest.mark.parametrize("status", [403, 406, 429, 451])
     def test_a_refusal_is_a_failure_of_the_routed_proxy(self, status):
         proxy_relay._routes["myedmondsnews.com"] = RouterProxy.MIZZOU_SQUID
         extractor = _extractor()
         extractor._report_browser_route(URL, status)
         assert _reports(extractor) == [
-            ("myedmondsnews.com", RouterProxy.MIZZOU_SQUID, False)
+            ("myedmondsnews.com", RouterProxy.MIZZOU_SQUID, "blocked")
         ]
 
     def test_a_page_is_a_success(self):
@@ -78,11 +80,14 @@ class TestTheOutcomeIsReported:
         extractor = _extractor()
         extractor._report_browser_route(URL, 200)
         assert _reports(extractor) == [
-            ("myedmondsnews.com", RouterProxy.HOME_SQUID, True)
+            ("myedmondsnews.com", RouterProxy.HOME_SQUID, "ok")
         ]
 
-    @pytest.mark.parametrize("status", [404, 410, None])
+    @pytest.mark.parametrize("status", [404, 410, 500, 503, None])
     def test_a_missing_page_or_no_status_says_nothing_about_the_proxy(self, status):
+        """Nor does the publisher's own 5xx. A 503 counted against the proxy
+        on this route while discovery recorded the same answer as a success;
+        the router's one table reads it as neither."""
         proxy_relay._routes["myedmondsnews.com"] = RouterProxy.MIZZOU_SQUID
         extractor = _extractor()
         extractor._report_browser_route(URL, status)

@@ -9,6 +9,7 @@ from typing import Optional
 
 from src.crawler.proxy_router import RouterProxy
 from src.crawler.proxy_router import get_proxy_for as _router_get_proxy_for
+from src.crawler.proxy_router import record as _router_record
 from src.crawler.proxy_router import report_result as _router_report_result
 from src.crawler.utils import mask_proxy_url
 
@@ -458,6 +459,28 @@ class ProxyManager:
         if router_proxy is None:
             return
         _router_report_result(domain, router_proxy, success, service=service, **kwargs)
+
+    def record_domain_outcome(
+        self,
+        domain: str,
+        router_proxy: Optional[RouterProxy],
+        outcome: str,
+        reason: Optional[str] = None,
+        service: str = "newscrawler",
+    ) -> None:
+        """Write down what an attempt's outcome was, by the router's one rule.
+
+        `outcome` is from `proxy_router.outcome_of`. An unreachable proxy is
+        marked down for every publisher; a block backs the proxy off for this
+        one; a missing page or the publisher's own trouble writes nothing.
+        Never raises.
+        """
+        try:
+            _router_record(
+                domain, router_proxy, outcome, reason=reason, service=service
+            )
+        except Exception as exc:  # noqa: BLE001 - telemetry must not fail a fetch
+            logger.debug("record_domain_outcome failed for %s: %s", domain, exc)
 
 
 # Global proxy manager instance

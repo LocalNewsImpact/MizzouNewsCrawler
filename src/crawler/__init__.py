@@ -47,7 +47,7 @@ from src.utils.boilerplate import (
 from src.utils.bot_sensitivity_manager import BotSensitivityManager
 from src.utils.comprehensive_telemetry import ExtractionMetrics
 
-from . import publisher_request
+from . import proxy_router, publisher_request
 from .browser_errors import interstitial_error, is_pdf_viewer
 from .browser_status import read_navigation_status
 from .driver_health import (
@@ -2891,17 +2891,19 @@ class ContentExtractor:
         proxy = routed_proxy_for(host)
         if proxy is None:
             return False
-        if nav_status in (403, 429, 503):
-            self._report_proxy_outcome(
-                host,
-                proxy,
-                success=False,
-                reason=f"browser navigation answered HTTP {nav_status}",
-            )
-            return nav_status == 403 and fail_over(host)
-        if nav_status < 400:
-            self._report_proxy_outcome(host, proxy, success=True)
-        return False
+        # Read by the router's one table (`proxy_router.outcome_of`), as every
+        # route's answer is: 403, 406, 429 and 451 are this egress being
+        # refused; 404 and the publisher's own 5xx say nothing about a proxy.
+        # A 503 used to count against the proxy here and count as a success
+        # in discovery.
+        outcome = proxy_router.outcome_of(nav_status)
+        self._record_proxy_outcome(
+            host,
+            proxy,
+            outcome,
+            reason=f"browser navigation answered HTTP {nav_status}",
+        )
+        return nav_status == 403 and fail_over(host)
 
     def _navigate_after_failover(self, driver, url: str):
         """Load ``url`` again through the Squid the session failed over to.
@@ -2914,6 +2916,22 @@ class ContentExtractor:
         nav_status, nav_final_url = read_navigation_status(driver)
         self._report_browser_route(url, nav_status)
         return nav_status, nav_final_url
+
+    def _record_proxy_outcome(
+        self, domain: str, router_proxy, outcome: str, reason: Optional[str] = None
+    ) -> None:
+        """Write an attempt's outcome down by the router's one rule, without
+        ever raising. See `proxy_router.record`."""
+        try:
+            self.proxy_manager.record_domain_outcome(
+                domain,
+                router_proxy,
+                outcome,
+                reason=(reason or "")[:200] or None,
+                service="newscrawler",
+            )
+        except Exception as exc:  # pragma: no cover - telemetry must not fail a fetch
+            logger.debug("record_domain_outcome failed for %s: %s", domain, exc)
 
     def _report_proxy_outcome(
         self, domain: str, router_proxy, success: bool, reason: Optional[str] = None
@@ -4782,6 +4800,15 @@ class ContentExtractor:
                 pass
             elif http_status == 429:
                 logger.warning(f"Rate limited (429) by {domain}")
+                # A 429 is this egress being refused, on this route as on
+                # every other; it used to be the one status this route did
+                # not report at all.
+                self._record_proxy_outcome(
+                    domain,
+                    self.domain_router_proxy.get(domain),
+                    proxy_router.BLOCKED,
+                    reason="HTTP 429",
+                )
                 self._handle_rate_limit_error(domain, response)
                 self.bot_sensitivity_manager.record_bot_detection(
                     host=domain,
@@ -4868,12 +4895,16 @@ class ContentExtractor:
             # so the caller falls through to Selenium. Deliberately NO
             # newspaper article.download() fallback here -- that fetched
             # directly from the pod IP, bypassing the proxy.
-            self.proxy_manager.report_domain_result(
+            #
+            # WHAT it says about the proxy is read by the one table: a proxy
+            # that could not be reached is marked down for every publisher; a
+            # refusal backs it off for this one; the publisher's own 5xx says
+            # nothing. Every failure here used to count against the proxy.
+            self._record_proxy_outcome(
                 domain,
                 self.domain_router_proxy.get(domain),
-                success=False,
+                proxy_router.outcome_of(http_status, error=e),
                 reason=str(e)[:200],
-                service="newscrawler",
             )
             self._handle_connection_error_with_proxy_escalation(domain, e)
             raise

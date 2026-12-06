@@ -606,12 +606,13 @@ def upstream_unreachable(url_or_host: str) -> bool:
             getattr(failed, "value", failed),
         )
         try:
-            from .proxy_router import RouterProxy, report_result
+            from . import proxy_router
 
-            report_result(
+            # The proxy is down for every publisher, not only this one.
+            proxy_router.record(
                 key,
-                cast(RouterProxy, failed),
-                success=False,
+                cast(proxy_router.RouterProxy, failed),
+                proxy_router.UNREACHABLE,
                 reason="proxy unreachable",
                 service="selenium",
             )
