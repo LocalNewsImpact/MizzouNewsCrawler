@@ -661,6 +661,18 @@ class ContentTypeDetector:
             meta_description=meta_description,
         )
 
+    #: How much of the end of a story is read for a credit line. The longest
+    #: one measured, the Missouri Independent's States Newsroom paragraph with
+    #: its contact line, runs to about 520 characters; a paywall or share
+    #: prompt can follow it.
+    CLOSING_CHARS = 900
+
+    @classmethod
+    def _closing_text(cls, content: str) -> str:
+        """The end of the story, whitespace collapsed so a credit line broken
+        across lines still reads as one sentence."""
+        return " ".join((content or "")[-cls.CLOSING_CHARS :].split())
+
     def _detect_wire_service(
         self,
         *,
@@ -1076,6 +1088,52 @@ class ContentTypeDetector:
                     matches.setdefault("content", []).append("NWS attribution")
                     detected_services.add("National Weather Service")
                     content_signal = True
+
+        # ===================================================================
+        # CREDIT LINE AT THE END OF THE STORY (`footer` patterns)
+        # ===================================================================
+        #
+        # A republished story is credited where the story ends:
+        #
+        #   "The work of the Missouri News Network is written by Missouri
+        #    School of Journalism students and editors for publication by
+        #    Missouri Press Association member newspapers."
+        #   "...part of States Newsroom, a nonprofit news network which
+        #    includes Missouri Independent..."
+        #
+        # Nothing read that part of the story. The content patterns above are
+        # searched in the first 300 characters and in the last 1,000
+        # characters of the page's HTML, which is scripts and closing tags;
+        # the copyright tier reads the last 150 characters for a copyright
+        # notice only. The four `footer` patterns in `wire_services`, written
+        # for exactly these lines, were loaded by no code at all.
+        #
+        # 2026-12-06, Missouri dataset: 433 stories carrying a Missouri
+        # Independent or Missouri News Network credit were not `wire`, every
+        # one with its wire check `complete`; 180 carried the credit only at
+        # the end. They sat in the review queue for a person to rule on.
+        #
+        # Only `footer` patterns are read here, not `content` ones: "(AP)" or
+        # "CNN" near the end of a local story is a citation, and a credit
+        # line is a sentence a pattern can name exactly.
+        if content and not content_signal:
+            closing = self._closing_text(content)
+            for (
+                pattern,
+                service_name,
+                case_sensitive,
+                exclude_domains,
+            ) in self._get_wire_service_patterns(pattern_type="footer"):
+                if self._is_domain_excluded_for_pattern(url, exclude_domains):
+                    continue
+                flags = 0 if case_sensitive else re.IGNORECASE
+                if re.search(pattern, closing, flags):
+                    matches.setdefault("content", []).append(
+                        f"{service_name} (credit line)"
+                    )
+                    detected_services.add(service_name)
+                    content_signal = True
+                    break
 
         # ===================================================================
         # DECISION LOGIC: Determine if we have sufficient evidence
