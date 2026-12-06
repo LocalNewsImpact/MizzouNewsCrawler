@@ -156,8 +156,8 @@ class TestTheCascadeAsks:
         extractor._second_opinion_on_the_body(self.URL, result, "<html>")
         assert result["content"] == REST
 
-    def test_it_runs_before_the_missing_field_fallbacks(self):
-        source = inspect.getsource(ContentExtractor.extract_content)
+    def test_it_runs_before_the_last_fallback(self):
+        source = inspect.getsource(ContentExtractor._parse_the_page_in_hand)
         assert source.index("self._second_opinion_on_the_body(") < source.index(
             "Try BeautifulSoup fallback for missing fields"
         )
@@ -179,3 +179,100 @@ class TestTheBylineReaderUsesTheSecondOpening:
 
         source = inspect.getsource(extraction)
         assert source.count('other_parser=content.get("_second_body_head"),') == 2
+
+
+class TestALoggedInPageIsParsedLikeAnyOther:
+    """One parser sequence, called by both paths.
+
+    The browser path carried its own copy of the parsing -- mcmetadata alone --
+    and a subscriber login is fetched through the browser. #753 added the
+    second opinion to the HTTP copy; the re-fetch after that deploy stored the
+    city manager story at 640 characters a second time, and two "By Mike
+    Genet" stories as "Jeffrey Fox", because that fetch never reached it.
+    """
+
+    def test_both_paths_call_the_one_sequence(self):
+        for path in (
+            ContentExtractor.extract_content,
+            ContentExtractor._run_selenium_extraction,
+        ):
+            assert "self._parse_the_page_in_hand(" in inspect.getsource(path)
+
+    def test_neither_path_keeps_a_parser_call_of_its_own(self):
+        for path in (
+            ContentExtractor.extract_content,
+            ContentExtractor._run_selenium_extraction,
+        ):
+            source = inspect.getsource(path)
+            for parser in (
+                "self._parse_with_mcmetadata(",
+                "self._parse_with_newspaper(",
+                "self._parse_with_beautifulsoup(",
+                "self._second_opinion_on_the_body(",
+            ):
+                assert parser not in source, (path.__name__, parser)
+
+    def test_the_sequence_is_the_documented_order(self):
+        source = inspect.getsource(ContentExtractor._parse_the_page_in_hand)
+        order = [
+            source.index("self._parse_with_mcmetadata("),
+            source.index("self._parse_with_newspaper("),
+            source.index("self._second_opinion_on_the_body("),
+            source.index("self._parse_with_beautifulsoup("),
+        ]
+        assert order == sorted(order)
+
+    def test_the_browser_capture_meets_every_parser(self, monkeypatch):
+        from src import crawler as crawler_module
+
+        calls = []
+
+        class Browser:
+            _parse_the_page_in_hand = ContentExtractor._parse_the_page_in_hand
+            _second_opinion_on_the_body = ContentExtractor._second_opinion_on_the_body
+            _merge_extraction_results = ContentExtractor._merge_extraction_results
+            _is_field_value_meaningful = ContentExtractor._is_field_value_meaningful
+            _get_missing_fields = ContentExtractor._get_missing_fields
+            _is_title_suspicious = lambda self, title: False  # noqa: E731
+            _latest_cms_metadata = None
+            _last_bot_protection_detection = None
+            mcmetadata_include_other_metadata = False
+
+            def _mcmetadata_enabled(self):
+                return True
+
+            def _apply_cms_metadata_fallback(self, result):
+                calls.append("cms")
+
+            def _parse_with_mcmetadata(self, url, html, include_other_metadata=None):
+                calls.append("mcmetadata")
+                return {
+                    "title": "Independence council has selected a new city manager",
+                    "content": REST,
+                }
+
+            def _parse_with_newspaper(self, url, html):
+                calls.append("newspaper4k")
+                return {"content": FULL, "author": "Jeffrey Fox"}
+
+            def _parse_with_beautifulsoup(self, url, html):
+                calls.append("beautifulsoup")
+                return {"publish_date": "2026-03-13T14:35:36"}
+
+        monkeypatch.setattr(crawler_module, "NEWSPAPER_AVAILABLE", True)
+        result: dict = {
+            "url": "https://www.examiner.net/x",
+            "title": None,
+            "author": None,
+            "content": None,
+            "publish_date": None,
+            "metadata": {},
+            "extraction_methods": {},
+        }
+        Browser()._parse_the_page_in_hand(
+            "https://www.examiner.net/x", "<html>", result
+        )
+        assert calls[0] == "mcmetadata"
+        assert "newspaper4k" in calls and "beautifulsoup" in calls
+        assert result["content"] == FULL
+        assert result["_second_body_head"].startswith("By Mike Genet")

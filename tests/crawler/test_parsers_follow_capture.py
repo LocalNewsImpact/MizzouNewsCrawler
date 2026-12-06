@@ -29,6 +29,15 @@ def extractor(monkeypatch):
     ex._check_rate_limit = lambda dom: False
     ex._mcmetadata_enabled = lambda: True
     ex._raw_html_by_method = {"selenium": "<html>rendered</html>"}
+    # What every real extractor carries, and the shared parser sequence reads.
+    # The capture is parsed by `_parse_the_page_in_hand`, the same routine the
+    # HTTP path calls, so the other two parsers are part of this path now;
+    # these tests are about mcmetadata and Selenium's own soup, so the other
+    # two find nothing here.
+    ex._latest_cms_metadata = None
+    ex.mcmetadata_include_other_metadata = False
+    ex._parse_with_newspaper = lambda url, html=None: {}
+    ex._parse_with_beautifulsoup = lambda url, html=None: {}
     ex._extract_with_selenium = lambda url: {
         "title": "Headline from soup",
         "author": "Jane Reporter",
