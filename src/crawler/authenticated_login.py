@@ -48,6 +48,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
+import src.crawler.publisher_request as publisher_request
 from src.crawler.driver_health import (
     DriverUnresponsive,
     driver_unresponsive,
@@ -606,6 +607,11 @@ def _open(driver, url: str, what: str) -> None:
     answering leaves nothing, and every lookup after it waits out the same
     client timeout. See `driver_health.DriverUnresponsive`.
     """
+    # A login page is a request to the publisher like any other, so it waits
+    # its turn on the one clock (`publisher_request`). Here rather than at the
+    # callers: the fetch path and the login check both come through this, and
+    # a multi-step login opens more than one page.
+    publisher_request.wait(url)
     try:
         driver.get(url)
     except Exception as exc:

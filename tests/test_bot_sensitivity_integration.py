@@ -60,9 +60,10 @@ class TestContentExtractorBotSensitivityIntegration:
         # Verify bot manager was called
         bot_manager.get_sensitivity_config.assert_called_with(domain)
 
-        # Verify time was recorded
-        assert domain in extractor.domain_request_times
-        assert extractor.domain_request_times[domain] >= start_time
+        # Verify the request was recorded on the one clock every route shares
+        from src.crawler import publisher_request
+
+        assert publisher_request._last_request[domain] >= start_time
 
     def test_http_429_triggers_bot_detection_recording(
         self, extractor_with_bot_sensitivity
@@ -193,14 +194,16 @@ class TestContentExtractorBotSensitivityIntegration:
         high_sensitivity_config = BOT_SENSITIVITY_CONFIG[10]
         bot_manager.get_sensitivity_config.return_value = high_sensitivity_config
 
+        from src.crawler import publisher_request
+
         # Last request 1s ago, so the minimum delay is still outstanding
-        extractor.domain_request_times[domain] = time.time() - 1.0
+        publisher_request._last_request[domain] = time.time() - 1.0
 
         # Apply rate limit with sleep stubbed: previously this test REALLY
         # slept the sensitivity-10 delay (~45s of dead CI time) and then
         # discarded the measurement. Asserting on the requested sleep is
         # strictly stronger: it verifies the magnitude, instantly.
-        with patch("src.crawler.time.sleep") as mock_sleep:
+        with patch.object(publisher_request, "_sleep") as mock_sleep:
             extractor._apply_rate_limit(domain)
 
         assert bot_manager.get_sensitivity_config.called

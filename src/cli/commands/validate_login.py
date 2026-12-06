@@ -227,9 +227,11 @@ def arrive(driver, url: str) -> bool:
     a browser that stopped answering, or one left on another host, did not
     arrive.
     """
+    from src.crawler import publisher_request
     from src.crawler.authenticated_login import stop_loading
     from src.crawler.driver_health import driver_unresponsive
 
+    publisher_request.wait(url)
     try:
         driver.get(url)
         return True
@@ -327,6 +329,9 @@ def witness(extractor, host: str) -> dict:
     login_url = cfg.get("login_url")
     if login_url:
         t0 = time.time()
+        from src.crawler import publisher_request
+
+        publisher_request.wait(login_url)
         try:
             driver.get(login_url)
         except Exception as exc:

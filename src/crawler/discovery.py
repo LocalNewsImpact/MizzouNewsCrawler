@@ -89,6 +89,7 @@ from src.utils.telemetry import (
 from src.utils.url_utils import normalize_url
 
 from ..models.database import DatabaseManager, safe_execute, safe_session_execute
+from . import publisher_request
 from .proxy_config import get_proxy_manager
 
 logger = logging.getLogger(__name__)
@@ -529,6 +530,12 @@ class NewsDiscovery:
 
         domain = urlparse(url).netloc
         router_proxies, router_proxy = self._router_proxies_for_domain(domain)
+
+        # One pause for every request to a publisher, whichever part of the
+        # crawler makes it (`publisher_request`). Discovery paused only
+        # between sources; the homepage, feeds and section pages of one
+        # source went out back to back.
+        publisher_request.wait(url)
 
         # Try primary session first (cloudscraper or requests)
         try:

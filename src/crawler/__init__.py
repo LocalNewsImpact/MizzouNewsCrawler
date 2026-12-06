@@ -47,6 +47,7 @@ from src.utils.boilerplate import (
 from src.utils.bot_sensitivity_manager import BotSensitivityManager
 from src.utils.comprehensive_telemetry import ExtractionMetrics
 
+from . import publisher_request
 from .browser_errors import interstitial_error, is_pdf_viewer
 from .browser_status import read_navigation_status
 from .driver_health import (
@@ -853,10 +854,6 @@ class ContentExtractor:
     #: a credential the publisher is rejecting, and repeating that is how an
     #: account gets locked out.
     _auth_attempts: dict = {}
-    #: When the shared browser last asked each publisher for anything, by bare
-    #: host. Class-level for the same reason the driver is: every instance
-    #: drives the one browser, so they share one clock per publisher.
-    _browser_last_request: dict = {}
     _MAX_AUTH_ATTEMPTS = 2
 
     def __init__(
@@ -1456,9 +1453,10 @@ class ContentExtractor:
             )
             logger.debug(f"Cleared cookies for domain {domain}")
 
-        # Apply rate limiting delay before returning session
-        self._apply_rate_limit(domain)
-
+        # No pause here. The pause belongs before the request, not before the
+        # session is handed out (`_wait_for_publisher`): this used to stamp the
+        # clock at hand-out, and the fingerprint branch above returned without
+        # reaching it at all.
         return self.domain_sessions[domain]
 
     def _create_session_with_fingerprint_ua(self, domain: Optional[str] = None):
@@ -1687,26 +1685,32 @@ class ContentExtractor:
         return False
 
     def _apply_rate_limit(self, domain: str, delay: float = None) -> None:
-        """Apply rate limiting delay for a domain using bot sensitivity."""
-        current_time = time.time()
+        """Wait this publisher's gap. Kept for its callers; the rule and the
+        clock are `publisher_request.wait` (see `_wait_for_publisher`).
 
-        if delay is None:
-            # Get sensitivity-based configuration
-            config = self.bot_sensitivity_manager.get_sensitivity_config(domain)
-            low = config.get("inter_request_min", 1.0)
-            high = config.get("inter_request_max", 2.5)
-            delay = random.uniform(low, high)
+        An explicit ``delay`` is a fixed gap for this one call.
+        """
+        if delay is not None:
+            publisher_request.wait(domain, (delay, delay))
+            return
+        self._wait_for_publisher(domain)
 
-        # Apply delay if needed
-        if domain in self.domain_request_times:
-            time_since_last = current_time - self.domain_request_times[domain]
-            if time_since_last < delay:
-                sleep_time = delay - time_since_last
-                logger.debug(f"Rate limiting: sleeping {sleep_time:.2f}s for {domain}")
-                time.sleep(sleep_time)
+    def _wait_for_publisher(self, host_or_url: str) -> float:
+        """Pause before a request to this publisher, by whatever route.
 
-        # Update last request time
-        self.domain_request_times[domain] = time.time()
+        Called immediately before every HTTP request, TLS-client request,
+        AMP fetch and browser navigation this extractor makes. The run's
+        `INTER_REQUEST_MIN/MAX` is the gap; the publisher's bot-sensitivity
+        entry may lengthen it. Returns the seconds slept.
+        """
+        longer = None
+        try:
+            key = publisher_request.publisher(host_or_url)
+            config = self.bot_sensitivity_manager.get_sensitivity_config(key)
+            longer = (config.get("inter_request_min"), config.get("inter_request_max"))
+        except Exception:  # noqa: BLE001 - no table, no lengthening
+            longer = None
+        return publisher_request.wait(host_or_url, longer)
 
     def _handle_rate_limit_error(
         self,
@@ -2308,46 +2312,8 @@ class ContentExtractor:
         return "verified" if held else "lapsed"
 
     def _pace_browser_request(self, host_or_url: str) -> float:
-        """Wait out the gap since the browser last asked this publisher.
-
-        `INTER_REQUEST_MIN`/`INTER_REQUEST_MAX` state how far apart requests to
-        one publisher are. They were read into `inter_request_min/max` and then
-        used by nothing: the HTTP path paces from the bot-sensitivity table and
-        the browser path did not pace at all. On 2026-12-06 a logged-in pass
-        configured for 90-180 s fetched three Richmond Daily News stories 4-5 s
-        apart, as an identified subscriber.
-
-        Called before every story navigation and every login attempt, so a
-        login, a retry and a story are all one stream of requests to the host.
-        `www.` and the bare host are one publisher. The first request to a host
-        waits for nothing. Returns the seconds slept.
-        """
-        host = host_or_url
-        if "//" in host:
-            host = urlparse(host).netloc
-        host = host.lower().split("@")[-1].split(":")[0]
-        if host.startswith("www."):
-            host = host[4:]
-        slept = 0.0
-        last = ContentExtractor._browser_last_request.get(host)
-        if last is not None:
-            # An extractor built without __init__ (tests do) states no gap.
-            low = max(float(getattr(self, "inter_request_min", 0.0)), 0.0)
-            high = max(float(getattr(self, "inter_request_max", low)), low)
-            wait = random.uniform(low, high) - (time.time() - last)
-            if wait > 0:
-                logger.info(
-                    "Pacing: waiting %.0fs before the next request to %s "
-                    "(%.0f-%.0fs between requests)",
-                    wait,
-                    host,
-                    low,
-                    high,
-                )
-                time.sleep(wait)
-                slept = wait
-        ContentExtractor._browser_last_request[host] = time.time()
-        return slept
+        """The pause before a browser request: the one every route shares."""
+        return self._wait_for_publisher(host_or_url)
 
     def _ensure_authenticated(self, driver, domain: str) -> bool:
         """Whether this driver may fetch the domain.
@@ -2417,9 +2383,10 @@ class ContentExtractor:
                     attempts,
                     ContentExtractor._MAX_AUTH_ATTEMPTS,
                 )
-                # A login is a request to the publisher like any other: the
-                # second attempt and the first story both wait their turn.
-                self._pace_browser_request(host)
+                # A login is a request to the publisher like any other. The
+                # pause is taken where the login page is opened
+                # (`authenticated_login._open`), so every navigation of a
+                # multi-step login waits, and the login check waits too.
                 # The whole login -- SSO hosts included -- leaves through the
                 # Squid this publisher's pages will be read through.
                 with publisher_pinned(host):
@@ -2726,6 +2693,7 @@ class ContentExtractor:
             # Try each AMP URL candidate
             for amp_url in amp_urls:
                 try:
+                    self._wait_for_publisher(amp_url)
                     with self._get_domain_lock(domain):
                         logger.info(f"📡 Fetching AMP URL: {amp_url}")
                         response = session.get(
@@ -3245,6 +3213,7 @@ class ContentExtractor:
                 # Fallback: load domain and use add_cookie (may reveal the challenge page during the load)
                 try:
                     driver.set_page_load_timeout(20)
+                    self._wait_for_publisher(domain)
                     driver.get(f"https://{domain}/")
                 except Exception:
                     pass  # Domain load may fail if challenge appears; we still try adding cookies
@@ -4695,6 +4664,7 @@ class ContentExtractor:
                     for amp_url in self._convert_to_amp_url(url):
                         try:
                             logger.info(f"📡 Fetching AMP URL: {amp_url}")
+                            self._wait_for_publisher(amp_url)
                             response = session.get(
                                 amp_url,
                                 timeout=self.timeout,
@@ -4724,10 +4694,12 @@ class ContentExtractor:
 
                     if not captured_html:
                         logger.warning("AMP preemptive fetch failed, trying normal URL")
+                        self._wait_for_publisher(url)
                         response = session.get(
                             url, timeout=self.timeout, headers=request_headers
                         )
                 else:
+                    self._wait_for_publisher(url)
                     response = session.get(
                         url, timeout=self.timeout, headers=request_headers
                     )
@@ -4936,6 +4908,7 @@ class ContentExtractor:
         for amp_url in self._convert_to_amp_url(url):
             try:
                 logger.info(f"📡 Trying AMP URL: {amp_url}")
+                self._wait_for_publisher(amp_url)
                 amp_response = session.get(
                     amp_url, timeout=self.timeout, headers=request_headers
                 )
@@ -5429,6 +5402,7 @@ class ContentExtractor:
                     # never actually ran and every request quietly fell through
                     # to plain `requests`, losing the Chrome TLS fingerprint that
                     # is the whole point of the rung.
+                    self._wait_for_publisher(url)
                     tls_resp = session.get(
                         url,
                         headers=headers,
@@ -5458,6 +5432,7 @@ class ContentExtractor:
                     )
 
                 if response is None:
+                    self._wait_for_publisher(url)
                     response = requests.get(
                         url,
                         headers=headers,
@@ -5672,7 +5647,6 @@ class ContentExtractor:
                 return {}
 
             # Navigate with human-like behavior
-            self._pace_browser_request(url)
             success = self._navigate_with_human_behavior(driver, url)
             if not success:
                 return {}
@@ -6896,6 +6870,9 @@ class ContentExtractor:
                     except Exception as e_c:
                         logger.debug("Cookie import step failed: %s", e_c)
 
+                    # Every attempt waits its turn: the first, a retry, the
+                    # re-navigation after a 403 failover, discovery's render.
+                    self._wait_for_publisher(url)
                     with lock:
                         with self._phase("driver_get"):
                             driver.get(url)
@@ -7103,6 +7080,7 @@ class ContentExtractor:
                     if self._requires_login(domain):
                         return False
                     driver = self.get_persistent_driver()
+                    self._wait_for_publisher(url)
                     with lock:
                         try:
                             driver.get(url)
