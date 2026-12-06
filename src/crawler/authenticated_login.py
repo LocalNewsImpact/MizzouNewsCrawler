@@ -657,6 +657,43 @@ def _page_source(driver) -> str:
         return ""
 
 
+#: How much of a page's visible text is quoted when a step could not use it.
+EVIDENCE_CHARS = 300
+
+
+def page_evidence(driver) -> str:
+    """Where the browser is and what it shows, in one log-safe line.
+
+    On 2026-12-06 the logins to boonvilledailynews.com and auroraadvertiser.net
+    each failed twice with "username/email field not found". Both had been
+    witnessed the day before with the same selectors. The log held nothing
+    about the page -- a challenge, an error, an empty document and a redesigned
+    form all read the same -- so the cause could only be found by logging in
+    again, which is the one thing a refused login should not invite.
+
+    Never raises: evidence is best effort and must not change the outcome.
+    Nothing typed into a form is read (`innerText` excludes input values).
+    """
+    parts = []
+    try:
+        parts.append(f"url={driver.current_url!r}")
+    except Exception:  # noqa: BLE001
+        parts.append("url=<unreadable>")
+    try:
+        parts.append(f"title={(driver.title or '')[:120]!r}")
+    except Exception:  # noqa: BLE001
+        parts.append("title=<unreadable>")
+    try:
+        text = driver.execute_script(
+            "return document.body ? document.body.innerText : '';"
+        )
+        text = " ".join(str(text or "").split())
+        parts.append(f"chars={len(text)} text={text[:EVIDENCE_CHARS]!r}")
+    except Exception:  # noqa: BLE001
+        parts.append("text=<unreadable>")
+    return " ".join(parts)
+
+
 def _fill_and_submit(driver, cfg: dict, username: str, password: str) -> bool:
     """Fill the login form and submit, handling identifier-first flows.
 
@@ -695,7 +732,8 @@ def _fill_and_submit(driver, cfg: dict, username: str, password: str) -> bool:
         logger.warning(
             "Authenticated login: username/email field not found "
             "(no configured selector matched, and no password-anchored form "
-            "was visible to work outwards from)"
+            "was visible to work outwards from). The page was: %s",
+            page_evidence(driver),
         )
         return False
 

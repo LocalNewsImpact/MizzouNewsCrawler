@@ -853,6 +853,10 @@ class ContentExtractor:
     #: a credential the publisher is rejecting, and repeating that is how an
     #: account gets locked out.
     _auth_attempts: dict = {}
+    #: When the shared browser last asked each publisher for anything, by bare
+    #: host. Class-level for the same reason the driver is: every instance
+    #: drives the one browser, so they share one clock per publisher.
+    _browser_last_request: dict = {}
     _MAX_AUTH_ATTEMPTS = 2
 
     def __init__(
@@ -2303,6 +2307,48 @@ class ContentExtractor:
             return "unverifiable"
         return "verified" if held else "lapsed"
 
+    def _pace_browser_request(self, host_or_url: str) -> float:
+        """Wait out the gap since the browser last asked this publisher.
+
+        `INTER_REQUEST_MIN`/`INTER_REQUEST_MAX` state how far apart requests to
+        one publisher are. They were read into `inter_request_min/max` and then
+        used by nothing: the HTTP path paces from the bot-sensitivity table and
+        the browser path did not pace at all. On 2026-12-06 a logged-in pass
+        configured for 90-180 s fetched three Richmond Daily News stories 4-5 s
+        apart, as an identified subscriber.
+
+        Called before every story navigation and every login attempt, so a
+        login, a retry and a story are all one stream of requests to the host.
+        `www.` and the bare host are one publisher. The first request to a host
+        waits for nothing. Returns the seconds slept.
+        """
+        host = host_or_url
+        if "//" in host:
+            host = urlparse(host).netloc
+        host = host.lower().split("@")[-1].split(":")[0]
+        if host.startswith("www."):
+            host = host[4:]
+        slept = 0.0
+        last = ContentExtractor._browser_last_request.get(host)
+        if last is not None:
+            # An extractor built without __init__ (tests do) states no gap.
+            low = max(float(getattr(self, "inter_request_min", 0.0)), 0.0)
+            high = max(float(getattr(self, "inter_request_max", low)), low)
+            wait = random.uniform(low, high) - (time.time() - last)
+            if wait > 0:
+                logger.info(
+                    "Pacing: waiting %.0fs before the next request to %s "
+                    "(%.0f-%.0fs between requests)",
+                    wait,
+                    host,
+                    low,
+                    high,
+                )
+                time.sleep(wait)
+                slept = wait
+        ContentExtractor._browser_last_request[host] = time.time()
+        return slept
+
     def _ensure_authenticated(self, driver, domain: str) -> bool:
         """Whether this driver may fetch the domain.
 
@@ -2371,6 +2417,9 @@ class ContentExtractor:
                     attempts,
                     ContentExtractor._MAX_AUTH_ATTEMPTS,
                 )
+                # A login is a request to the publisher like any other: the
+                # second attempt and the first story both wait their turn.
+                self._pace_browser_request(host)
                 # The whole login -- SSO hosts included -- leaves through the
                 # Squid this publisher's pages will be read through.
                 with publisher_pinned(host):
@@ -5623,6 +5672,7 @@ class ContentExtractor:
                 return {}
 
             # Navigate with human-like behavior
+            self._pace_browser_request(url)
             success = self._navigate_with_human_behavior(driver, url)
             if not success:
                 return {}
@@ -7303,11 +7353,14 @@ class ContentExtractor:
             return False
         if looks_like_article(body or ""):
             return False
+        # What it read instead, because "645 chars, not writing" does not say
+        # whether that is the wall's own notice, a short brief or an error.
         logger.warning(
             "AUTHENTICATED SESSION GOT NO STORY on %s: %d chars, not writing. "
-            "The login may have lapsed or been refused.",
+            "The login may have lapsed or been refused. The body read: %r",
             url,
             len(body or ""),
+            " ".join((body or "").split())[:300],
         )
         return True
 
