@@ -191,6 +191,17 @@ spec:
             value: "250m"
           - name: cpu-limit
             value: "1000m"
+          # The open-host profile, as dataset-extraction-workflow.yaml has it.
+          - name: inter-request-min
+            value: "5.0"
+          - name: inter-request-max
+            value: "15.0"
+          - name: batch-sleep
+            value: "30.0"
+          - name: captcha-backoff-base
+            value: "7200"
+          - name: captcha-backoff-max
+            value: "21600"
 
     # 2b. The same rework, for hosts that need a login.
     #
@@ -229,6 +240,17 @@ spec:
             value: "1000m"
           - name: cpu-limit
             value: "2000m"
+          # The slow profile, as authenticated-extraction-workflow.yaml has it.
+          - name: inter-request-min
+            value: "90.0"
+          - name: inter-request-max
+            value: "180.0"
+          - name: batch-sleep
+            value: "420.0"
+          - name: captcha-backoff-base
+            value: "7200"
+          - name: captcha-backoff-max
+            value: "21600"
 
     # 3. Articles a decision sent back to `cleaned`, and only those.
     - - name: classify
@@ -289,6 +311,15 @@ spec:
       # for the reason recorded on `cpu-limit` in base-pipeline-workflow.yaml.
       - name: cpu-request
       - name: cpu-limit
+      # How fast this pass asks. Required, like the rest: the anonymous pass
+      # takes the open-host profile and the credentialed pass the slow one,
+      # the same two profiles dataset-extraction and authenticated-extraction
+      # run with. A subscriber session is identified on every request.
+      - name: inter-request-min
+      - name: inter-request-max
+      - name: batch-sleep
+      - name: captcha-backoff-base
+      - name: captcha-backoff-max
       # No `worker` parameter. `withParam` fans this step out over the
       # worker list and each pod identifies itself to the queue by its own
       # name, so a worker number here would be a declared input that
@@ -313,21 +344,42 @@ spec:
     container:
       image: us-central1-docker.pkg.dev/mizzou-news-crawler/mizzou-crawler/crawler:${CRAWLER_TAG}
       imagePullPolicy: IfNotPresent
-      command:
-        - python
-        - -m
-        - src.cli.cli_modular
-        - extract
-        # THE RECORDS, NOT THE STATUS. Without --rework `extract` takes
-        # every link at `article` -- 4,802 of them the day this was
-        # written, against 45 that a decision had rewound.
-        - --rework
-        - --limit
-        - "{{inputs.parameters.limit}}"
-        - --batches
-        - "{{inputs.parameters.batches}}"
-        - --worker-pool
-        - "{{inputs.parameters.worker-pool}}"
+      # THE SAME FETCH AS THE PIPELINE'S, with a narrower set going in.
+      #
+      # This step ran `python -m src.cli.cli_modular extract` bare, with the
+      # database and the queue in its environment and nothing else. The
+      # pipeline's extraction-step (base-pipeline-workflow.yaml) runs the same
+      # command under xvfb-wrapper with the browser, proxy, credential and
+      # pacing settings a fetch needs. So a housekeeping fetch that needed the
+      # browser could not have one, and one that needed a login could not read
+      # its credentials: on 2026-12-05 the first credentialed rework set (18
+      # links, four publishers) logged "chrome not reachable" and "Auth secret
+      # ... configured but no GCP project env set", fetched nothing, and
+      # reported the step as succeeded.
+      #
+      # The values that are fixed or come from a secret are in the env below.
+      # The ones that come from a PARAMETER are exported here instead, because
+      # the env list is the `&db_env` anchor every other stage aliases, and an
+      # anchor carries the text of `{{inputs.parameters...}}` into templates
+      # that cannot resolve it (see the note on USE_WORK_QUEUE).
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -euo pipefail
+          export EXTRACTION_WORKER_POOL="{{inputs.parameters.worker-pool}}"
+          export INTER_REQUEST_MIN="{{inputs.parameters.inter-request-min}}"
+          export INTER_REQUEST_MAX="{{inputs.parameters.inter-request-max}}"
+          export BATCH_SLEEP_SECONDS="{{inputs.parameters.batch-sleep}}"
+          export CAPTCHA_BACKOFF_BASE="{{inputs.parameters.captcha-backoff-base}}"
+          export CAPTCHA_BACKOFF_MAX="{{inputs.parameters.captcha-backoff-max}}"
+          # THE RECORDS, NOT THE STATUS. Without --rework `extract` takes
+          # every link at `article` -- 4,802 of them the day this was
+          # written, against 45 that a decision had rewound.
+          exec /usr/local/bin/xvfb-wrapper.sh python -m src.cli.cli_modular extract \
+            --rework \
+            --limit "{{inputs.parameters.limit}}" \
+            --batches "{{inputs.parameters.batches}}" \
+            --worker-pool "{{inputs.parameters.worker-pool}}"
       envFrom:
         - configMapRef:
             name: crawler-config
@@ -387,6 +439,38 @@ spec:
           value: "true"
         - name: WORK_QUEUE_URL
           value: "http://work-queue.production.svc.cluster.local:8080"
+        # WHAT A FETCH NEEDS, as the pipeline's extraction-step has it. Fixed
+        # values and secrets only, so they are safe inside the anchor: the
+        # stages that alias it get settings they never read.
+        #
+        # Where Secret Manager is, for the publisher-auth-* credentials.
+        - name: GOOGLE_CLOUD_PROJECT
+          value: "mizzou-news-crawler"
+        # The browser's egress, and the Missouri-side proxy where there is one.
+        - name: SELENIUM_PROXY
+          valueFrom:
+            secretKeyRef:
+              name: squid-proxy-credentials
+              key: selenium-proxy-url
+        - name: MIZZOU_SQUID_PROXY_URL
+          valueFrom:
+            secretKeyRef:
+              name: squid-proxy-credentials
+              key: mizzou-squid-proxy-url
+              optional: true
+        - name: NO_PROXY
+          value: "localhost,127.0.0.1,metadata.google.internal,huggingface.co,*.huggingface.co"
+        - name: SELENIUM_EXECUTION_MODE
+          value: "headful"
+        # Rotate an anonymous driver every few fetches; hold a signed-in one.
+        - name: SELENIUM_DRIVER_REUSE_LIMIT
+          value: "3"
+        - name: SELENIUM_DRIVER_REUSE_LIMIT_AUTHENTICATED
+          value: "50"
+        - name: UA_ROTATE_BASE
+          value: "4"
+        - name: UA_ROTATE_JITTER
+          value: "0.25"
       # THE PIPELINE'S OWN NUMBERS, not smaller ones because the batches
       # are smaller. A single article is what costs the memory here --
       # parsing one large page, not the size of the batch around it -- so

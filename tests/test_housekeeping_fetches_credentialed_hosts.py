@@ -177,9 +177,9 @@ class TestThePoolIsAFlagNotAnEnvVar:
                 assert "value" not in p and "default" not in p
 
     def test_the_command_passes_it_through(self, templates):
-        command = templates["extraction-step"]["container"]["command"]
-        assert "--worker-pool" in command
-        assert "{{inputs.parameters.worker-pool}}" in command
+        # The fetch runs under the browser wrapper, so its command is a script.
+        script = "\n".join(templates["extraction-step"]["container"]["args"])
+        assert '--worker-pool "{{inputs.parameters.worker-pool}}"' in script
 
     def test_the_shared_env_anchor_is_not_touched(self, templates):
         """The constraint that made this a flag.
