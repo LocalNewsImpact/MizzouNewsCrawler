@@ -42,7 +42,7 @@ import logging
 import socket
 import threading
 import urllib.parse
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, cast
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +248,7 @@ class ProxyAuthRelay:
         upstream_url: str,
         resolve_upstream: Optional[Callable[[str], Optional[str]]] = None,
         route: Optional[PublisherRoute] = None,
+        on_unreachable: Optional[Callable[[str], bool]] = None,
     ):
         """
         Args:
@@ -262,7 +263,11 @@ class ProxyAuthRelay:
                 route each one behind one fixed loopback endpoint.
             route: the browser's current publisher; connections are resolved
                 as that publisher, not as their own host.
+            on_unreachable: told the publisher whose chosen upstream could not
+                be connected to at all. It may move the publisher to another
+                upstream; the connection is then made through that one.
         """
+        self._on_unreachable = on_unreachable
         self._default_upstream = upstream_url
         self._resolve_upstream = resolve_upstream
         host, port, user, password = split_proxy_url(upstream_url)
@@ -399,7 +404,14 @@ class ProxyAuthRelay:
             key = self._routing_key(head)
             self._route.opened(client, key)
             host, port, auth = self._upstream_for(head, key)
-            upstream = socket.create_connection((host, port), timeout=_CONNECT_TIMEOUT)
+            try:
+                upstream = socket.create_connection(
+                    (host, port), timeout=_CONNECT_TIMEOUT
+                )
+            except OSError as exc:
+                upstream, auth = self._connect_elsewhere(
+                    client, head, key, host, port, exc
+                )
             upstream.settimeout(_IDLE_TIMEOUT)
             upstream.sendall(self._with_auth(head, auth))
 
@@ -415,6 +427,50 @@ class ProxyAuthRelay:
                         sock.close()
                     except OSError:
                         pass
+
+    def _connect_elsewhere(
+        self,
+        client: socket.socket,
+        head: bytes,
+        key: Optional[str],
+        host: str,
+        port: int,
+        cause: OSError,
+    ) -> tuple[socket.socket, bytes]:
+        """The chosen upstream cannot be reached: connect through another.
+
+        On 2026-12-06 the campus Squid's tunnel was down. Every publisher
+        assigned to it got a closed connection from this relay, which Chrome
+        shows as ERR_EMPTY_RESPONSE: the logins to boonvilledailynews.com and
+        auroraadvertiser.net "could not find the username field" on a page that
+        never loaded, twice each, and no story was fetched. Nothing told the
+        router, so it reported "0 recent failures" and kept choosing the dead
+        proxy. The failover that existed ran only on an HTTP 403, which a proxy
+        that is not there cannot send.
+
+        A refused or timed-out connection to the proxy is not the publisher's
+        answer, so this is the one failure that is certain to be ours. Raises
+        the original error when there is nowhere else to go.
+        """
+        if not key or self._on_unreachable is None:
+            raise cause
+        # `switch` closes the publisher's live connections so Chrome reconnects
+        # through the new upstream. This one is about to do exactly that itself.
+        self._route.closed(client)
+        try:
+            self._on_unreachable(key)
+        finally:
+            self._route.opened(client, key)
+        # Asked again whatever the answer: a sibling connection may have moved
+        # the publisher a moment ago, in which case this call was told "already
+        # failed over" and the upstream is nonetheless a different one now.
+        new_host, new_port, auth = self._upstream_for(head, key)
+        if (new_host, new_port) == (host, port):
+            raise cause
+        upstream = socket.create_connection(
+            (new_host, new_port), timeout=_CONNECT_TIMEOUT
+        )
+        return upstream, auth
 
     def _with_auth(self, head: bytes, auth: Optional[bytes] = None) -> bytes:
         """Insert Proxy-Authorization after the request line.
@@ -531,6 +587,43 @@ def fail_over(url_or_host: str) -> bool:
     return False
 
 
+def upstream_unreachable(url_or_host: str) -> bool:
+    """The publisher's Squid could not be connected to: say so, and move on.
+
+    The router is told, so every other pod stops choosing the dead proxy for
+    this publisher until its backoff expires; then the session fails over as it
+    does for a 403. True when the publisher now routes through another Squid.
+    Never raises.
+    """
+    key = _publisher_of(url_or_host)
+    if not key:
+        return False
+    failed = _routes.get(key)
+    if failed is not None:
+        logger.warning(
+            "🔀 %s: proxy %s cannot be reached",
+            key,
+            getattr(failed, "value", failed),
+        )
+        try:
+            from .proxy_router import RouterProxy, report_result
+
+            report_result(
+                key,
+                cast(RouterProxy, failed),
+                success=False,
+                reason="proxy unreachable",
+                service="selenium",
+            )
+        except Exception as exc:  # telemetry must not cost the page
+            logger.debug("could not report unreachable proxy for %s: %s", key, exc)
+    try:
+        return fail_over(key)
+    except Exception as exc:  # a routing decision must never stop a page
+        logger.debug("failover after unreachable proxy failed for %s: %s", key, exc)
+        return False
+
+
 def session_upstream_for(url_or_host: str) -> Optional[str]:
     """The upstream proxy URL this browser session uses for the publisher.
 
@@ -641,6 +734,7 @@ def get_relay_proxy(upstream_url: str, *, route: bool = True) -> str:
                 upstream_url,
                 resolve_upstream=_router_upstream if route else None,
                 route=_browser_route,
+                on_unreachable=upstream_unreachable if route else None,
             )
             _relay.start()
         return _relay.proxy_url
