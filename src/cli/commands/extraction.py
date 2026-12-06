@@ -1087,9 +1087,10 @@ def _judge_captured_body(session, *, text_hash, candidate_link_id, http_status):
 def _count_rework_attempt(session, link_ids):
     """Spend an attempt on these links -- `src.pipeline.rework`.
 
-    Counted at the start, so a link that has exhausted its attempts is closed
-    before the run tries it again rather than after. Returns the ids given up
-    on, for the caller to drop from the set it holds.
+    Counted as each link is about to be fetched, so an attempt is a request
+    that was going to be made and not a batch the link happened to be owed in.
+    A link that has exhausted its attempts is closed before it is tried again
+    rather than after. Returns the ids given up on, for the caller to skip.
     """
     from src.pipeline.rework import count_attempt
 
@@ -1995,14 +1996,15 @@ def _process_batch(
             if settled:
                 logger.info("rework: %d records finished with housekeeping", settled)
             rework_ids = _links_owed_a_fetch(session)
-            # Spend an attempt on each and drop the ones that just ran out.
-            # Filtered in place rather than re-read: the direct path below
-            # reuses this set, and asking the database again is a second query
-            # for an answer already held.
-            if rework_ids:
-                abandoned = _count_rework_attempt(session, rework_ids)
-                if abandoned:
-                    rework_ids = [i for i in rework_ids if i not in abandoned]
+            # NO ATTEMPT IS CHARGED HERE. It used to be: every owed link paid
+            # one on every batch, fetched or not. A batch reaches the links of
+            # one or two domains and the queue answers "cooldown" for the
+            # rest, so on 2026-12-05 six Carpenter links -- three domains that
+            # had not had their turn -- were charged on each of three batches
+            # and abandoned as `failed_max_attempts` ninety seconds into the
+            # run, without one request made for any of them. `MAX_ATTEMPTS`
+            # bounds how often a record has been TRIED; the charge is made
+            # where the try is, below, as a rewound link's own try already is.
             if not rework_ids:
                 # `nothing_owed` ENDS the batch loop. Returning 0 only
                 # skipped a batch: in work-queue mode the loop reads zero
@@ -2174,6 +2176,13 @@ def _process_batch(
                             "refetch: could not record giving up on %s", url
                         )
                         session.rollback()
+                    continue
+
+            # A housekeeping record pays for THIS try, here, for the same
+            # reason: this is the fetch. See the note where the set is read.
+            if getattr(args, "rework", False) is True:
+                if _count_rework_attempt(session, [str(url_id)]):
+                    logger.info("rework: gave up on %s after the last try", url)
                     continue
 
             # Extract domain for failure tracking
