@@ -2383,10 +2383,9 @@ class ContentExtractor:
                     attempts,
                     ContentExtractor._MAX_AUTH_ATTEMPTS,
                 )
-                # A login is a request to the publisher like any other. The
-                # pause is taken where the login page is opened
-                # (`authenticated_login._open`), so every navigation of a
-                # multi-step login waits, and the login check waits too.
+                # A login is a request to the publisher like any other: the
+                # second attempt and the first story both wait their turn.
+                self._wait_for_publisher(host)
                 # The whole login -- SSO hosts included -- leaves through the
                 # Squid this publisher's pages will be read through.
                 with publisher_pinned(host):
@@ -2909,6 +2908,7 @@ class ContentExtractor:
 
         Returns (status, final_url), or None when the navigation failed.
         """
+        self._wait_for_publisher(url)
         if not self._navigate_with_human_behavior(driver, url):
             return None
         nav_status, nav_final_url = read_navigation_status(driver)
@@ -3213,7 +3213,6 @@ class ContentExtractor:
                 # Fallback: load domain and use add_cookie (may reveal the challenge page during the load)
                 try:
                     driver.set_page_load_timeout(20)
-                    self._wait_for_publisher(domain)
                     driver.get(f"https://{domain}/")
                 except Exception:
                     pass  # Domain load may fail if challenge appears; we still try adding cookies
@@ -5647,6 +5646,10 @@ class ContentExtractor:
                 return {}
 
             # Navigate with human-like behavior
+            # A story fetch waits its turn here, not inside the navigation:
+            # discovery's render uses the same navigation and keeps its own
+            # spacing.
+            self._wait_for_publisher(url)
             success = self._navigate_with_human_behavior(driver, url)
             if not success:
                 return {}
@@ -6870,9 +6873,6 @@ class ContentExtractor:
                     except Exception as e_c:
                         logger.debug("Cookie import step failed: %s", e_c)
 
-                    # Every attempt waits its turn: the first, a retry, the
-                    # re-navigation after a 403 failover, discovery's render.
-                    self._wait_for_publisher(url)
                     with lock:
                         with self._phase("driver_get"):
                             driver.get(url)
@@ -7080,7 +7080,6 @@ class ContentExtractor:
                     if self._requires_login(domain):
                         return False
                     driver = self.get_persistent_driver()
-                    self._wait_for_publisher(url)
                     with lock:
                         try:
                             driver.get(url)

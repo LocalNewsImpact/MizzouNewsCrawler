@@ -27,21 +27,19 @@ from src.crawler.browser_status import document_status
 
 class TestWhereThePauseIsTaken:
     """The rule and the clock are `publisher_request` (tested there). These pin
-    that the browser path reaches it at the navigation itself, so a retry, the
-    re-navigation after a failover and discovery's render all wait too."""
+    where the browser path of a story fetch reaches it."""
 
-    def test_every_navigation_attempt_waits_before_the_page_is_asked_for(self):
-        source = inspect.getsource(ContentExtractor._navigate_with_human_behavior)
-        loop = source.index("for attempt in range(")
-        pause = source.index("self._wait_for_publisher(url)", loop)
-        navigate = source.index("driver.get(url)", loop)
-        assert loop < pause < navigate
+    def test_a_story_waits_before_the_navigation(self):
+        source = inspect.getsource(ContentExtractor._extract_with_selenium)
+        pause = source.index("self._wait_for_publisher(url)")
+        navigate = source.index("self._navigate_with_human_behavior(driver, url)")
+        assert pause < navigate
 
-    def test_a_login_page_waits_where_it_is_opened(self):
-        source = inspect.getsource(authenticated_login._open)
-        assert source.index("publisher_request.wait(url)") < source.index(
-            "driver.get(url)"
-        )
+    def test_each_login_attempt_waits_too(self):
+        source = inspect.getsource(ContentExtractor._ensure_authenticated)
+        loop = source.index("while attempts < ContentExtractor._MAX_AUTH_ATTEMPTS")
+        pause = source.index("self._wait_for_publisher(host)", loop)
+        assert loop < pause < source.index("perform_login(", loop)
 
     def test_the_browser_pause_is_the_shared_one(self):
         source = inspect.getsource(ContentExtractor._pace_browser_request)

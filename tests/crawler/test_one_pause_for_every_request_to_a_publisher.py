@@ -177,21 +177,52 @@ class TestEveryRouteTakesIt:
         assert "_apply_rate_limit(" not in source
         assert "_wait_for_publisher(" not in source
 
-    def test_discovery_fetches(self):
+    def test_a_login_attempt_before_a_fetch(self):
         import inspect
 
-        from src.crawler.discovery import NewsDiscovery
+        from src.crawler import ContentExtractor
 
-        source = inspect.getsource(NewsDiscovery._fetch_with_ssl_fallback)
-        assert self._precedes(source, "self.session.get(")
+        source = inspect.getsource(ContentExtractor._ensure_authenticated)
+        loop = source.index("while attempts < ContentExtractor._MAX_AUTH_ATTEMPTS")
+        pause = source.index("self._wait_for_publisher(host)", loop)
+        assert loop < pause < source.index("perform_login(", loop)
 
-    def test_the_login_check(self):
+
+class TestWhatIsLeftAsItWas:
+    """Discovery and the login check keep the limits they had. They make a
+    few requests per site and were not part of the story-fetch setting."""
+
+    def test_discovery_is_not_paced_by_this(self):
+        """Its fetches, and its render, which shares the navigation routine:
+        the pause is taken by the story fetch, before that routine."""
+        import inspect
+
+        from src.crawler import ContentExtractor, discovery, discovery_render
+
+        assert "publisher_request" not in inspect.getsource(discovery)
+        assert "publisher_request" not in inspect.getsource(discovery_render)
+        navigation = inspect.getsource(ContentExtractor._navigate_with_human_behavior)
+        assert "_wait_for_publisher(" not in navigation
+
+    def test_the_login_check_is_not_paced_by_this(self):
         import inspect
 
         from src.cli.commands import validate_login
+        from src.crawler import authenticated_login
 
-        source = inspect.getsource(validate_login)
-        assert source.count("publisher_request.wait(") == 2
+        assert "publisher_request" not in inspect.getsource(validate_login)
+        assert "publisher_request" not in inspect.getsource(authenticated_login)
+
+    def test_a_story_fetch_and_its_failover_wait_before_navigating(self):
+        import inspect
+
+        from src.crawler import ContentExtractor
+
+        for method in ("_extract_with_selenium", "_navigate_after_failover"):
+            source = inspect.getsource(getattr(ContentExtractor, method))
+            assert source.index("self._wait_for_publisher(url)") < source.index(
+                "self._navigate_with_human_behavior(driver, url)"
+            ), method
 
 
 def test_the_table_lengthens_the_extractors_wait(monkeypatch, clock):
