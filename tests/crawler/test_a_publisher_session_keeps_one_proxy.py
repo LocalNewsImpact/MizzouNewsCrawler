@@ -291,21 +291,25 @@ class TestTheBrowserRetriesThroughTheOtherSquid:
             "src.crawler.routed_proxy_for", lambda host: RouterProxy.HOME_SQUID
         )
         monkeypatch.setattr("src.crawler.fail_over", lambda host: failover)
-        extractor._report_proxy_outcome = lambda *a, **k: reported.append(
-            k.get("success")
+        extractor._record_proxy_outcome = lambda host, proxy, outcome, **k: (
+            reported.append(outcome)
         )
         return extractor, reported
 
     def test_a_403_fails_over(self, monkeypatch):
         extractor, reported = self._extractor(monkeypatch, [403])
         assert extractor._report_browser_route("https://www.x.com/a", 403) is True
-        assert reported == [False]
+        assert reported == ["blocked"]
 
-    @pytest.mark.parametrize("status", [429, 503])
-    def test_other_refusals_are_reported_but_keep_the_proxy(self, monkeypatch, status):
+    @pytest.mark.parametrize("status,outcome", [(429, "blocked"), (503, "error")])
+    def test_other_answers_are_recorded_but_keep_the_proxy(
+        self, monkeypatch, status, outcome
+    ):
+        """A 429 is a refusal and is written down; a 503 is the publisher's
+        own trouble and the router ignores it. Neither moves the session."""
         extractor, reported = self._extractor(monkeypatch, [status])
         assert extractor._report_browser_route("https://www.x.com/a", status) is False
-        assert reported == [False]
+        assert reported == [outcome]
 
     def test_the_page_is_asked_for_again_after_a_failover(self, monkeypatch):
         from src.crawler import ContentExtractor

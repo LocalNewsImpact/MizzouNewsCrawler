@@ -221,8 +221,11 @@ class TestFingerprintSessionRouting:
         with pytest.raises(ConnectionError):
             extractor._fetch_page_html("https://example.com/story")
 
-        args, kwargs = extractor.proxy_manager.report_domain_result.call_args
-        assert kwargs["success"] is False
+        # Written by the router's one rule: the proxy could not be reached,
+        # which is the proxy's state for every publisher, not a failure
+        # against this one alone.
+        args, _kwargs = extractor.proxy_manager.record_domain_outcome.call_args
+        assert args[2] == "unreachable"
 
     def test_bot_protection_raises_generic_for_selenium_fallback(self, extractor):
         extractor._detect_bot_protection_in_response = lambda r: "cloudflare"
