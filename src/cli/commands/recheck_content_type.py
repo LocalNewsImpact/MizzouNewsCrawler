@@ -86,6 +86,24 @@ APPLY_LINK_SQL = text("""
 """)
 
 
+#: Stored verdicts. The re-check asks what the STORY says, so earlier answers
+#: are not handed back to the detector as evidence.
+#:
+#: The dry run of 2026-12-06 (March, Missouri) would have changed 24 stories;
+#: 14 of them only because `metadata.byline.is_wire_content` was already true
+#: -- the same-owner alias mistake repaired by hand in August on the
+#: Northwest Arkansas cluster, and four Examiner stories marked "fox". The
+#: detector reads that flag as a byline-tier signal on its own.
+STORED_VERDICTS = (
+    "byline",
+    "wire_hints",
+    "wire_detection",
+    "content_type_detection",
+    "content_type_recheck",
+    "status_change",
+)
+
+
 def _metadata(value) -> dict:
     if isinstance(value, dict):
         return value
@@ -95,13 +113,23 @@ def _metadata(value) -> dict:
         return {}
 
 
+def evidence_names(result, wanted) -> bool:
+    """Whether the detection's evidence names any of `wanted` (substrings,
+    case-insensitive). Empty `wanted` accepts everything."""
+    if not wanted:
+        return True
+    text = json.dumps(getattr(result, "evidence", None) or {}).lower()
+    return any(item.lower() in text for item in wanted)
+
+
 def verdict(detector, row, types) -> ContentTypeResult | None:
     """The detector's answer for one stored story, if it is one being asked
     about and differs from where the story is."""
+    stored = _metadata(row.metadata)
     result = detector.detect(
         url=row.url,
         title=row.title,
-        metadata=_metadata(row.metadata),
+        metadata={k: v for k, v in stored.items() if k not in STORED_VERDICTS},
         content=row.body,
         author=row.author,
         publication_name=row.publisher,
@@ -147,6 +175,7 @@ def recheck(
     limit: int | None = None,
     apply: bool = False,
     now: datetime | None = None,
+    evidence: tuple[str, ...] = (),
 ) -> dict:
     """Read every eligible story once, in batches; report, and write if asked."""
     now = now or datetime.now(timezone.utc)
@@ -172,7 +201,7 @@ def recheck(
         for row in rows:
             read += 1
             result = verdict(detector, row, types)
-            if result is None:
+            if result is None or not evidence_names(result, evidence):
                 continue
             named = services_of(result)
             changes[(row.status, result.status)] += 1
@@ -240,6 +269,13 @@ def add_recheck_content_type_parser(subparsers) -> argparse.ArgumentParser:
     parser.add_argument("--until", help="publish_date < this (YYYY-MM-DD)")
     parser.add_argument("--batch-size", type=int, default=300)
     parser.add_argument("--limit", type=int, default=None, help="stop after N changes")
+    parser.add_argument(
+        "--evidence",
+        nargs="+",
+        default=[],
+        help="only verdicts whose evidence names one of these, e.g. "
+        "'credit line' 'author pattern'",
+    )
     parser.add_argument("--out", help="write the stories that would change, as JSON")
     parser.add_argument(
         "--apply", action="store_true", help="write the changes (default: dry run)"
@@ -269,6 +305,7 @@ def handle_recheck_content_type_command(args) -> int:
             batch_size=args.batch_size,
             limit=args.limit,
             apply=args.apply,
+            evidence=tuple(args.evidence),
         )
     print(f"stories read (no ruling by a person): {result['read']}")
     print(f"the current rules change:             {len(result['found'])}")

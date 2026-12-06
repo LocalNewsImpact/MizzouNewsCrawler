@@ -1280,7 +1280,27 @@ class ContentTypeDetector:
     #: anchor and the capitalised terminators decorative -- measured on the real
     #: strings, IGNORECASE also captured "USA TODAY and covers scientific
     #: studies and trending news" as a publication name.
-    _BIO_MASTHEAD = "(?:the )?([A-Z][A-Za-z.\\s\\-]+(?:Tribune|Star|Times|Post|News|Telegram|Dispatch|Herald|Journal|Chronicle|Examiner|Gazette|Record))"
+    #:
+    #: THE NAME ENDS AT ITS FIRST COMPLETE MASTHEAD (2026-12-06). The capture
+    #: was greedy and its class includes "." and whitespace, so it ran on to the
+    #: LAST masthead word in the bio: "The Kansas City Star. Zeman joined The
+    #: Star" and "Jefferson City News Tribune. She writes about ... Natalie is
+    #: from Singapore and holds a" were captured whole, failed to match the
+    #: article's own masthead, and set two local stories to `wire`. The name is
+    #: now the shortest one that ends in a masthead word, extended only by
+    #: further masthead words ("News Tribune", "Star-Telegram", "Post-Dispatch").
+    #: A masthead word inside a longer word does not count ("Newsom").
+    _BIO_TERMINATOR = (
+        "(?:Tribune|Star|Times|Post|News|Telegram|Dispatch|Herald|Journal"
+        "|Chronicle|Examiner|Gazette|Record)"
+    )
+    _BIO_MASTHEAD = (
+        "(?:the )?([A-Z][A-Za-z.\\s\\-]+?"
+        + _BIO_TERMINATOR
+        + "(?:[\\s\\-]"
+        + _BIO_TERMINATOR
+        + ")*)(?!\\w)"
+    )
     _BIO_PATTERNS = (
         r"(?:is|works as)(?: a| an)? .{0,50}?"
         r"(?:reporter|journalist|editor|writer|correspondent) (?:for|at) "
