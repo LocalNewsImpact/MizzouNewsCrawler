@@ -11,6 +11,7 @@ another link", so it looks like it worked.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -308,7 +309,10 @@ class TestARowStopsAsking:
 
         body = inspect.getsource(extraction._process_batch)
         assert body.count("_links_owed_a_fetch(session)") == 1
-        assert "if i not in abandoned" in body
+        # The ids come back so the caller can SKIP the link it was about to
+        # fetch. They used to be filtered out of the owed set, when the whole
+        # set was charged on every batch -- see TestAnAttemptIsARequestNotABatch.
+        assert "if _count_rework_attempt(session, [str(url_id)]):" in body
 
     def test_the_outcome_matches_what_enrichment_calls_it(self):
         """One answer to "why did this stop" across stages."""
@@ -413,7 +417,9 @@ class TestAFailedRefetchGivesUp:
         session = _Session()
         refetch.give_up(session, ["l1"], outcome="404")
         article, link = session.statements
-        assert "SET status = :status" in article and "'{refetch,outcome}'" in article
+        # Filed under the cause -- unless it already holds a usable body, in
+        # which case it stays where it was (TestGivingUpKeepsWhatWasUsable).
+        assert "ELSE :status END" in article and "'{refetch,outcome}'" in article
         for column in ("title", "author", "publish_date", "text"):
             assert f"{column} =" not in article, "the record is what survives"
         assert "UPDATE candidate_links" in link
@@ -461,3 +467,65 @@ class TestExtractionGivesUpOnTheRightPaths:
         assert 'if status == REFETCH and article_status == "not_article":' in source
         assert "article_status = NO_STORY_TEXT" in source
         assert "TEXT_UNAVAILABLE" not in source, "nothing writes the old status"
+
+
+class TestAnAttemptIsARequestNotABatch:
+    """Six Carpenter links, 2026-12-05: owed a fetch, never offered one, and
+    abandoned as `failed_max_attempts` ninety seconds into the run. Every owed
+    link was charged on every batch, and a batch reaches one or two domains."""
+
+    SOURCE = Path("src/cli/commands/extraction.py").read_text()
+
+    def test_the_owed_set_is_not_charged_when_it_is_read(self):
+        assert "_count_rework_attempt(session, rework_ids)" not in self.SOURCE
+
+    def test_the_link_about_to_be_fetched_is(self):
+        assert "_count_rework_attempt(session, [str(url_id)])" in self.SOURCE
+
+    def test_it_is_charged_where_a_rewound_link_pays_for_its_own_try(self):
+        rewound = self.SOURCE.index("if spend_attempt(session, [str(url_id)]):")
+        housekeeping = self.SOURCE.index(
+            "_count_rework_attempt(session, [str(url_id)])"
+        )
+        skipped = self.SOURCE.index(
+            "# Skip domains that already hit the per-batch limit"
+        )
+        assert rewound < housekeeping < skipped
+
+    def test_only_a_housekeeping_run_charges_it(self):
+        at = self.SOURCE.index("_count_rework_attempt(session, [str(url_id)])")
+        assert 'getattr(args, "rework", False) is True' in self.SOURCE[at - 200 : at]
+
+
+class TestGivingUpKeepsWhatWasUsable:
+    def test_the_statement_keeps_the_status_of_an_article_that_holds_a_body(self):
+        sql = str(refetch._GIVE_UP_ARTICLE)
+        flat = " ".join(sql.split())
+        assert (
+            "CASE WHEN a.status = ANY(:kept) AND length(btrim(coalesce(a.text, ''))) > 0 THEN a.status"
+            in flat
+        )
+        assert "ELSE :status END" in sql
+
+    def test_the_kept_statuses_are_the_exported_and_the_analysed(self):
+        assert set(refetch.KEPT_ON_GIVE_UP) >= {
+            "enriched",
+            "enrichment_skipped",
+            "labeled",
+            "cleaned",
+        }
+        for cause in (
+            refetch.NOT_FOUND,
+            refetch.FETCH_FAILED,
+            refetch.PDF_DOCUMENT,
+            "paywall",
+            "text_unavailable",
+        ):
+            assert cause not in refetch.KEPT_ON_GIVE_UP
+
+    def test_giving_up_passes_them(self):
+        session = _Session()
+        refetch.give_up(session, ["l1"], outcome="404")
+        assert any(
+            p and p.get("kept") == list(refetch.KEPT_ON_GIVE_UP) for p in session.params
+        )

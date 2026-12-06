@@ -253,3 +253,70 @@ def test_a_first_fetch_still_behaves_as_before():
                 text("DELETE FROM candidate_links WHERE id = :id"), {"id": link_id}
             )
             conn.execute(text("DELETE FROM sources WHERE id = :id"), {"id": source_id})
+
+
+@needs_postgres
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        # Holds a body the export or a stage uses: left where it was.
+        ("enriched", "enriched"),
+        ("enrichment_skipped", "enrichment_skipped"),
+        ("labeled", "labeled"),
+        ("curated_out", "curated_out"),
+        # Holds no usable body: filed under the cause, as before.
+        ("text_unavailable", "not_found"),
+        ("paywall", "not_found"),
+    ],
+)
+def test_a_404_on_a_rewind_does_not_demote_an_article_that_holds_a_body(before, after):
+    """Four Carpenter articles, 2026-12-05: the publisher changed its URL
+    scheme, the stored links answered 404, and two `enriched` and two
+    `enrichment_skipped` articles were filed `not_found`."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix, status=before)
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [article_id], by="damon", reason="teaser", rework=True)
+        with engine.begin() as conn:
+            assert refetch.give_up(conn, [link_id], outcome="404") == 1
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT a.status, a.text, a.metadata->'refetch'->>'outcome', cl.status FROM articles a JOIN candidate_links cl ON cl.id = a.candidate_link_id WHERE a.id = :id"
+                ),
+                {"id": article_id},
+            ).one()
+        assert row[0] == after
+        assert row[1] == "teaser", "the stored body is never touched"
+        assert row[2] == "404", "the attempt and its outcome are on the row either way"
+        assert row[3] == "extracted", "the link gets back the status it had"
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
+def test_a_status_without_a_body_is_not_kept():
+    """`labeled` with no text is a row whose status is already wrong; the cause
+    is the better answer for it."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix, status="labeled")
+        conn.execute(
+            text("UPDATE articles SET text = '  ' WHERE id = :id"), {"id": article_id}
+        )
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [article_id], by="damon", reason="teaser")
+        with engine.begin() as conn:
+            refetch.give_up(conn, [link_id], outcome="404")
+        with engine.connect() as conn:
+            status = conn.execute(
+                text("SELECT status FROM articles WHERE id = :id"), {"id": article_id}
+            ).scalar()
+        assert status == refetch.NOT_FOUND
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)

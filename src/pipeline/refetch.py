@@ -181,9 +181,41 @@ _REFUND_ATTEMPT = text("""
        AND cl.id = ANY(:link_ids)
 """)
 
+#: Statuses that say the article ALREADY holds a body somebody used: it is in
+#: the export, or a stage reads it, or a review ruled on it. A fetch that fails
+#: leaves such an article where it was.
+#:
+#: Giving up used to file every article under the cause, whatever it held. That
+#: is right for a record with no body -- `not_found` says why there is none --
+#: and destructive for one that has a body. On 2026-12-05 four Carpenter
+#: articles were rewound to check whether a paywall had gone; the publisher had
+#: changed its URL scheme, the stored links answered 404, and two `enriched`
+#: and two `enrichment_skipped` articles became `not_found`, out of the export,
+#: with their text, labels and enrichment intact. A site redesign plus a bulk
+#: re-fetch would do that to every article the site ever published.
+#:
+#: The status alone is not enough: a row can sit at `labeled` with no body at
+#: all, and for that one the cause IS the better answer. So an article is kept
+#: only when it is in one of these AND actually holds text.
+#:
+#: The outcome is still recorded under `metadata.refetch`, so "this was tried
+#: and the page is gone" is on the row either way.
+KEPT_ON_GIVE_UP: tuple[str, ...] = (
+    "enriched",
+    "enrichment_skipped",
+    "labeled",
+    "cleaned",
+    "local",
+    "curated_out",
+    "out_of_scope",
+)
+
 _GIVE_UP_ARTICLE = text("""
     UPDATE articles a
-       SET status = :status,
+       SET status = CASE WHEN a.status = ANY(:kept)
+                              AND length(btrim(coalesce(a.text, ''))) > 0
+                         THEN a.status
+                         ELSE :status END,
            metadata = jsonb_set(
              jsonb_set(
                coalesce(a.metadata::jsonb, '{}'::jsonb),
@@ -467,6 +499,10 @@ def give_up(session: Session, link_ids: list[str], *, outcome: str) -> int:
     the rewind if it is still waiting at `refetch`. Title, byline, date and
     the body already stored are left as they are -- what the record says the
     publication ran is exactly what must survive a fetch that failed.
+
+    An article in one of `KEPT_ON_GIVE_UP` keeps its STATUS as well: it already
+    holds a body that a stage or the export uses, and a failed attempt to get a
+    better one is no reason to take it out.
     """
     if not link_ids:
         return 0
@@ -476,6 +512,7 @@ def give_up(session: Session, link_ids: list[str], *, outcome: str) -> int:
             "status": status_for_outcome(outcome),
             "outcome": outcome,
             "link_ids": list(link_ids),
+            "kept": list(KEPT_ON_GIVE_UP),
         },
     )
     session.execute(
