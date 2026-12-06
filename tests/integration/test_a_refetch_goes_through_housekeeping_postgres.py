@@ -158,6 +158,83 @@ def test_one_rewind_is_carried_from_fetch_to_enrichment_and_then_closed():
 
 
 @needs_postgres
+def test_a_fetched_article_keeps_its_row_until_it_has_been_cleaned():
+    """The fetch leaves the article at `extracted`; cleaning runs after the
+    last batch. Every settle in between must leave the row open.
+
+    2026-12-06, run news-housekeeping-jjb2c: five Mexico Ledger stories were
+    re-fetched, three rows closed at 12:43 and 12:47 UTC, cleaning ran at
+    12:59, and classify then found two articles where there were five.
+    """
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix)
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [article_id], by="damon", reason="stub", rework=True)
+
+        # The fetch, as the extraction step writes it: not yet cleaned.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE candidate_links SET status = 'extracted' WHERE id = :id"),
+                {"id": link_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE articles SET status = 'extracted', text = 'the whole story' "
+                    "WHERE id = :id"
+                ),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            # The end of this batch, and the start of the next one.
+            assert rework.settle(conn) == 0
+            assert rework.settle(conn) == 0
+            assert _open_rows(conn, link_id) == 1, "closed before cleaning"
+            assert link_id not in rework.links_to_fetch(conn), "not fetched twice"
+
+        # Cleaning, after the last batch.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE articles SET status = 'cleaned' WHERE id = :id"),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 1
+            assert article_id in rework.articles_in(conn, ["cleaned", "local"])
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
+def test_cleaning_that_finds_a_wire_story_closes_the_row():
+    """`wire` is a kind no stage selects: the instruction to stop."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix)
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [article_id], by="damon", reason="stub", rework=True)
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE candidate_links SET status = 'extracted' WHERE id = :id"),
+                {"id": link_id},
+            )
+            conn.execute(
+                text("UPDATE articles SET status = 'wire' WHERE id = :id"),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 0
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
 def test_a_rewind_is_flagged_once_and_an_earlier_rewind_can_be_flagged_later():
     engine = create_engine(os.environ["TEST_DATABASE_URL"])
     suffix = uuid.uuid4().hex[:8]
