@@ -1097,6 +1097,65 @@ def _count_rework_attempt(session, link_ids):
     return count_attempt(session, link_ids)
 
 
+def _page_status(content, extractor) -> int | None:
+    """The HTTP status of the page this attempt got, wherever it was put.
+
+    The crawler writes it under `metadata.http_status`. The loop read
+    `content["http_status"]`, a key nothing writes, so the two rules that
+    depend on it -- "a 403 means skip this site now" and "a guarded site that
+    answers 200 with no story has refused" -- could not fire. A result with no
+    metadata (an empty one) falls back to the status the extractor last saw.
+    """
+    for source in (
+        (content or {}).get("metadata") if isinstance(content, dict) else None,
+        content if isinstance(content, dict) else None,
+    ):
+        value = (source or {}).get("http_status") if isinstance(source, dict) else None
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    for name in ("_last_navigation_status", "_last_fetch_http_status"):
+        value = getattr(extractor, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _not_the_sites_failure(extractor) -> bool:
+    """An empty result the publisher is not to blame for.
+
+    A login we could not confirm, so the page was never asked for; and a PDF,
+    which no parser reads. Both came back empty and both were counted as a
+    failure of the site: two in a batch and the site was skipped, three and
+    the queue paused it for 30 minutes. The crawler's own failure count has
+    always left both out.
+
+    `is True`: a test double answers any attribute with a truthy mock.
+    """
+    return (
+        getattr(extractor, "refused_without_session", False) is True
+        or getattr(extractor, "loaded_a_pdf", False) is True
+    )
+
+
+#: What the crawler says when it declines to ask a site that is already in a
+#: back-off of our own making. Not an answer from the site.
+_OUR_OWN_BACKOFF = ("is rate limited", "in backoff period", "repeatedly failed")
+
+
+def _in_our_own_backoff(error_text: str) -> bool:
+    """Whether this error is the crawler holding off, not the site refusing.
+
+    The loop matched "Rate limited" with a capital R, so "Domain X is rate
+    limited" and "Domain X is in backoff period" fell through to the ordinary
+    failure count. They must NOT be folded into the rate-limit branch either:
+    that branch pauses every stored link for the host, which is right for a
+    429 or a 403 the site sent and wrong for a short wait we chose ourselves.
+    The site is skipped for the rest of the batch and nothing else.
+    """
+    lowered = (error_text or "").lower()
+    return any(marker in lowered for marker in _OUR_OWN_BACKOFF)
+
+
 def _settle_rework(session):
     """Close the rows of records with nothing left owing -- see
     `src.pipeline.rework.settle`."""
@@ -3385,12 +3444,14 @@ def _process_batch(
                             )
                         session.commit()
 
-                    # Track failure for domain awareness
-                    domain_failures[domain] = domain_failures.get(domain, 0) + 1
+                    # Track failure for domain awareness -- unless the empty
+                    # result is not the site's doing (`_not_the_sites_failure`).
+                    if not _not_the_sites_failure(extractor):
+                        domain_failures[domain] = domain_failures.get(domain, 0) + 1
 
                     # If domain has failed too many times,
                     # skip it for rest of batch
-                    if domain_failures[domain] >= max_failures_per_domain:
+                    if domain_failures.get(domain, 0) >= max_failures_per_domain:
                         logger.warning(
                             "Domain %s failed %s times; skipping batch",
                             domain,
@@ -3401,7 +3462,14 @@ def _process_batch(
                     # For rate limit errors or bot protection (403), also add to
                     # skipped domains immediately
                     error_msg = content.get("error", "") if content else ""
-                    http_status = content.get("http_status") if content else None
+                    # No request was made for a refused login, so there is no
+                    # status of this attempt to read; the extractor's last
+                    # one belongs to an earlier story.
+                    http_status = (
+                        None
+                        if _not_the_sites_failure(extractor)
+                        else _page_status(content, extractor)
+                    )
                     is_rate_limit = "Rate limited" in error_msg or "429" in error_msg
                     is_bot_protection = http_status == 403
 
@@ -3516,7 +3584,16 @@ def _process_batch(
                 is_rate_limit = "Rate limited" in error_str or "429" in error_str
                 is_bot_protection = "403" in error_str or "Forbidden" in error_str
 
-                if is_rate_limit or is_bot_protection:
+                if _in_our_own_backoff(error_str):
+                    # We are holding off, the site has said nothing new: skip
+                    # it for the rest of this batch. Not a failure of the
+                    # site, and not a reason to pause its links.
+                    logger.info(
+                        "%s is in a back-off of our own; skipping it for this batch",
+                        domain,
+                    )
+                    skipped_domains.add(domain)
+                elif is_rate_limit or is_bot_protection:
                     # Check if this is a known paywall domain
                     is_paywall_403 = is_bot_protection and any(
                         pd in domain for pd in PAYWALL_DOMAINS
