@@ -123,6 +123,8 @@ class TestWhatARewindWrites:
             "missing": 0,
             "missing_ids": [],
             "replay": 0,
+            # Not asked for here: only `rework=True` flags a link for housekeeping.
+            "queued_for_rework": 0,
         }
         assert not any(p and "note" in p for p in session.params)
 

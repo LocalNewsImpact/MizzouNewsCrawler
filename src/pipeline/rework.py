@@ -48,6 +48,19 @@ logger = logging.getLogger(__name__)
 #: have an article, so a row for one of those would never close.
 FETCHABLE = "article"
 
+#: A link rewound for ANOTHER fetch: its article exists and its body is to be
+#: replaced. `src.pipeline.refetch` writes this status; the work queue has
+#: served it under `REWORK_ONLY` since #618, but this module did not know the
+#: word, and that was fatal twice over. `settle` closed the row before the
+#: fetch (a link at `refetch` is not at `article`, and its article is already
+#: "finished"), and closed it again straight after (the fetched link moves to
+#: `extracted` while its article sits at `cleaned`), so the article lost the
+#: flag before classification could inherit it.
+#:
+#: With it, a re-fetch is a housekeeping record like any other: one run takes
+#: it from fetch through classification to enrichment, and takes nothing else.
+REFETCH = "refetch"
+
 #: How many runs may take a rework row before it is given up on.
 #:
 #: Four links sat open from 2026-09-14, three on newspressnow.com and one on
@@ -99,12 +112,15 @@ def links_to_fetch(session) -> list[str]:
             "SELECT DISTINCT cl.id FROM pipeline_rework r "
             "JOIN candidate_links cl ON cl.id = r.record_id "
             "WHERE r.record_type = 'candidate_link' AND r.done_at IS NULL "
-            "AND cl.status = :fetchable "
             "AND coalesce(r.attempts, 0) < :max_attempts "
-            "AND NOT EXISTS (SELECT 1 FROM articles a "
-            "                WHERE a.candidate_link_id = cl.id)"
+            # Ready for a FIRST fetch, or rewound for another. The article of
+            # a rewound link exists on purpose: replacing its body is the job.
+            "AND ((cl.status = :fetchable "
+            "      AND NOT EXISTS (SELECT 1 FROM articles a "
+            "                      WHERE a.candidate_link_id = cl.id)) "
+            "     OR cl.status = :refetch)"
         ),
-        {"fetchable": FETCHABLE, "max_attempts": MAX_ATTEMPTS},
+        {"fetchable": FETCHABLE, "refetch": REFETCH, "max_attempts": MAX_ATTEMPTS},
     ).fetchall()
     return [r[0] for r in rows]
 
@@ -207,8 +223,19 @@ def settle(session) -> int:
             "AND r.record_type = s.kind "
             "AND ("
             "  (r.record_type = 'article' AND s.status <> ALL(:articles))"
-            "  OR (r.record_type = 'candidate_link' AND ("
-            "    s.status <> ALL(:links)"
+            # A LINK ROW CLOSES ONLY WHEN NOTHING DOWNSTREAM OWES WORK.
+            #
+            # Never while the link is rewound for a fetch that has not
+            # happened (`refetch`), and never while an article it produced is
+            # still in a status a stage reads -- whatever the link's own
+            # status has become. A re-fetched link moves to `extracted` the
+            # moment it is fetched, with its article at `cleaned`; closing on
+            # the link's status there strands the article before classify.
+            "  OR (r.record_type = 'candidate_link' AND s.status <> :refetch AND ("
+            "    (s.status <> ALL(:links)"
+            "     AND NOT EXISTS (SELECT 1 FROM articles a "
+            "                     WHERE a.candidate_link_id = r.record_id "
+            "                     AND a.status = ANY(:articles)))"
             # A FETCHED LINK IS FINISHED WITH EXTRACTION.
             #
             # A link keeps the status `article` after its fetch, and that
@@ -242,6 +269,7 @@ def settle(session) -> int:
         {
             "articles": _stage_statuses("article"),
             "links": _stage_statuses("candidate_link"),
+            "refetch": REFETCH,
         },
     ).rowcount
     session.commit()

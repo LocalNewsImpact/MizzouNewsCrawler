@@ -21,6 +21,12 @@ teaser, a subscription appeal, a form's dropdown list. See
         --archive-root retained/wsu-reextract-2026-10-14 \
         --by damon --reason "flattened body; parser fixed in #716"
 
+    # re-fetch a chosen set and NOTHING ELSE, then classify and enrich it:
+    # flag the links for housekeeping, and run housekeeping
+    news-crawler refetch-articles --ids-file ids.txt --rework \
+        --by damon --reason "paywall teaser; subscription now wired"
+    argo submit -n production --from cronworkflow/news-housekeeping
+
     # give up on one: put the link back where it was
     news-crawler refetch-articles --clear --ids-file gave_up.txt
 """
@@ -71,6 +77,13 @@ def add_refetch_articles_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="with --replay: read the capture from this prefix of the archive "
         "bucket (a retained copy) instead of its original path",
+    )
+    parser.add_argument(
+        "--rework",
+        action="store_true",
+        help="also flag the links in pipeline_rework, so a housekeeping run "
+        "fetches exactly these, then classifies and enriches them (links "
+        "already rewound are flagged too)",
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
@@ -166,6 +179,7 @@ def handle_refetch_command(args) -> int:
                 dry_run=args.dry_run,
                 replay=args.replay,
                 archive_root=args.archive_root,
+                rework=getattr(args, "rework", False),
             )
         except refetch.Refused as exc:
             print(f"refused: {exc}")
@@ -177,6 +191,11 @@ def handle_refetch_command(args) -> int:
             f"already:   {counts['already']}\n"
             f"missing:   {counts['missing']}"
             + (f"\nreplay:    {counts['replay']}" if args.replay else "")
+            + (
+                f"\nqueued for housekeeping: {counts.get('queued_for_rework', 0)}"
+                if getattr(args, "rework", False)
+                else ""
+            )
             + ("\n(dry run — nothing written)" if args.dry_run else "")
         )
         if counts.get("missing_ids"):
