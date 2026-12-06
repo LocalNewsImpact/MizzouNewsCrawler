@@ -27,7 +27,12 @@ MIGRATION = Path(
 )
 
 
-def _load_migration():
+REMOVAL = Path(
+    "alembic/versions/d5e8f2a1c3b7_metro_creative_is_named_by_its_byline_only.py"
+)
+
+
+def _load_migration(path=None):
     """The migration module, read for its patterns without running Alembic.
 
     `tests/alembic/` is a package, so in a full run `from alembic import op`
@@ -40,7 +45,9 @@ def _load_migration():
     saved = sys.modules.get("alembic")
     sys.modules["alembic"] = stand_in
     try:
-        spec = importlib.util.spec_from_file_location("credit_lines", MIGRATION)
+        spec = importlib.util.spec_from_file_location(
+            path.stem if path else "credit_lines", path or MIGRATION
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -52,6 +59,14 @@ def _load_migration():
 
 
 credit_lines = _load_migration()
+removal = _load_migration(REMOVAL)
+
+#: The footer patterns as they stand after both migrations.
+LIVE_FOOTERS = [
+    (pattern, service, False, exclude)
+    for pattern, service, kind, _p, _n, exclude in credit_lines.PATTERNS
+    if kind == "footer" and (pattern, kind) not in removal.REMOVED
+]
 
 STORY = (
     "JEFFERSON CITY — Pedestrian deaths on Missouri roads reached a record "
@@ -80,11 +95,7 @@ MI_STATES = (
 def detector(monkeypatch):
     d = ContentTypeDetector()
     by_type = {
-        "footer": [
-            (pattern, service, False, exclude)
-            for pattern, service, kind, _p, _n, exclude in credit_lines.PATTERNS
-            if kind == "footer"
-        ],
+        "footer": LIVE_FOOTERS,
         "content": [(r"\(AP\)", "Associated Press", False, None)],
         "author": [],
         "url": [],
@@ -112,7 +123,6 @@ def _wire(detector, content, url="https://www.fultonsun.com/news/2026/mar/05/sto
             "This story was originally published by the Missouri Independent.",
             "The Missouri Independent",
         ),
-        ("— Metro Creative Connection", "Metro Creative"),
     ],
 )
 def test_a_story_ending_in_the_syndicators_credit_is_wire(detector, credit, service):
@@ -182,3 +192,21 @@ class TestTheMigration:
 def test_the_closing_text_is_bounded():
     text = ContentTypeDetector._closing_text("x " * 5000)
     assert len(text) <= ContentTypeDetector.CLOSING_CHARS
+
+
+class TestMetroCreativeIsNamedByItsBylineOnly:
+    """The closing-credit pattern matched a stock-photo credit on a local
+    story in the March 2026 dry run, and was removed."""
+
+    def test_a_photo_credit_at_the_end_does_not_make_a_story_wire(self, detector):
+        assert _wire(detector, STORY + "\n\nPhoto: Metro Creative") is None
+
+    def test_the_removal_follows_the_migration_that_added_it(self):
+        assert removal.down_revision == "c4d7e1a9b2f6"
+
+    def test_it_removes_exactly_the_footer_pattern_and_keeps_the_byline_one(self):
+        added = {
+            (p, k) for p, s, k, *_ in credit_lines.PATTERNS if s == "Metro Creative"
+        }
+        assert set(removal.REMOVED) == {(p, k) for p, k in added if k == "footer"}
+        assert any(k == "author" for _p, k in added - set(removal.REMOVED))
