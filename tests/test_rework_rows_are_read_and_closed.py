@@ -92,7 +92,18 @@ def test_a_record_still_in_a_stage_status_keeps_its_row():
     session = _session()
     settle(session)
     params = _params(session)
-    assert set(params["articles"]) == {"cleaned", "labeled", "local"}
+    # `extracted` too: fetched and not yet cleaned. No stage selects on it,
+    # but cleaning has still to run, and a row closed there strands the
+    # article before classify (`rework.AWAITING_CLEANING`).
+    assert set(params["articles"]) == {"cleaned", "labeled", "local", "extracted"}
+
+
+def test_stage_selection_does_not_take_an_uncleaned_article():
+    """Holding the row open is not the same as handing the article to a
+    stage: classify still reads `cleaned` and `local` only."""
+    from src.pipeline import rework
+
+    assert rework.AWAITING_CLEANING not in rework._stage_statuses("article")
 
 
 def test_a_missing_rowcount_is_zero_not_none():
