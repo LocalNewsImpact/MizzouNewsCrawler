@@ -51,6 +51,21 @@ spec:
         value: "25"
       - name: extract-batches
         value: "8"
+      # The logged-in pass gets its own count, because its batches are slow by
+      # design and 8 of them is a small part of the window.
+      #
+      # Measured on 2026-12-06 (news-housekeeping-1796580000): 8 batches took
+      # 40 minutes and re-fetched 14 stories -- one publisher per batch, at
+      # most 3 stories, 90-180 s between requests and a 420 s batch sleep.
+      # At 8 batches and six runs a day, 717 queued stories were 5 to 8 days
+      # of work.
+      #
+      # 24 batches is about 120 minutes. With the steps before it (about 15
+      # minutes) and classify and enrich after (about 10), the run ends
+      # inside the cron's 3-hour deadline with room to spare; the next run
+      # starts at the next slot. The pause between requests is unchanged.
+      - name: extract-credentialed-batches
+        value: "24"
       - name: classify-limit
         value: "500"
       # Enrichment spends money. `backfill` takes the named set and the
@@ -233,7 +248,7 @@ spec:
           - name: limit
             value: "{{inputs.parameters.extract-limit}}"
           - name: batches
-            value: "{{inputs.parameters.extract-batches}}"
+            value: "{{inputs.parameters.extract-credentialed-batches}}"
           - name: worker-pool
             value: "authenticated"
           - name: cpu-request
