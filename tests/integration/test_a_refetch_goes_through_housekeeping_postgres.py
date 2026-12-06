@@ -1,0 +1,255 @@
+"""A rewound article is a housekeeping record: fetched, classified, enriched,
+then closed -- and nothing else is touched. Against a real PostgreSQL, because
+the whole behaviour is in three statements' WHERE clauses.
+
+WHY. On 2026-12-05 ten examiner.net paywall stubs were re-fetched by pausing
+every other credentialed source (38) so the general queue would serve only
+those ten; a sample from five hosts with no login would have meant pausing 80.
+The targeted queue existed -- `pipeline_rework`, which housekeeping reads --
+and the work queue already served a `refetch` link under it. Its bookkeeping
+did not know the status: `settle` closed the row before the fetch, and again
+between the fetch and classification.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from src.pipeline import refetch, rework
+
+pytestmark = [pytest.mark.integration, pytest.mark.postgres]
+
+needs_postgres = pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL")
+    or "postgresql" not in os.getenv("TEST_DATABASE_URL", ""),
+    reason="PostgreSQL test database not configured",
+)
+
+
+def _seed(conn, suffix: str, status: str = "enrichment_skipped"):
+    source_id, link_id, article_id = (
+        str(uuid.uuid4()),
+        f"rh-link-{suffix}",
+        f"rh-art-{suffix}",
+    )
+    conn.execute(
+        text("INSERT INTO sources (id, host, host_norm) VALUES (:id, :h, :h)"),
+        {"id": source_id, "h": f"{suffix}.example"},
+    )
+    conn.execute(
+        text(
+            "INSERT INTO candidate_links (id, url, source, source_id, status, discovered_at) "
+            "VALUES (:id, :url, 't', :sid, 'extracted', now())"
+        ),
+        {"id": link_id, "url": f"https://{suffix}.example/", "sid": source_id},
+    )
+    conn.execute(
+        text(
+            "INSERT INTO articles (id, candidate_link_id, url, status, wire_check_status, title, "
+            "author, text, raw, metadata, created_at, extracted_at, enrichment_attempts) VALUES "
+            "(:id, :lid, :url, :st, 'local', 'Headline', 'Mike Genet', 'teaser', 'teaser', "
+            "CAST('{}' AS json), now(), now(), 0)"
+        ),
+        {
+            "id": article_id,
+            "lid": link_id,
+            "url": f"https://{suffix}.example/story",
+            "st": status,
+        },
+    )
+    return source_id, link_id, article_id
+
+
+def _cleanup(engine, source_id, link_id, article_id):
+    with engine.begin() as conn:
+        conn.execute(
+            text("DELETE FROM pipeline_rework WHERE record_id = :id"), {"id": link_id}
+        )
+        conn.execute(text("DELETE FROM articles WHERE id = :id"), {"id": article_id})
+        conn.execute(
+            text("DELETE FROM candidate_links WHERE id = :id"), {"id": link_id}
+        )
+        conn.execute(text("DELETE FROM sources WHERE id = :id"), {"id": source_id})
+
+
+def _open_rows(conn, link_id):
+    return conn.execute(
+        text(
+            "SELECT count(*) FROM pipeline_rework WHERE record_id = :id AND done_at IS NULL"
+        ),
+        {"id": link_id},
+    ).scalar()
+
+
+@needs_postgres
+def test_one_rewind_is_carried_from_fetch_to_enrichment_and_then_closed():
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix)
+    try:
+        # 1. The rewind flags the link.
+        with engine.connect() as conn:
+            counts = refetch.mark(
+                conn, [article_id], by="damon", reason="paywall teaser", rework=True
+            )
+        assert counts["marked"] == 1 and counts["queued_for_rework"] == 1
+
+        with engine.connect() as conn:
+            # 2. It is owed a fetch, although its article exists and is "finished".
+            assert link_id in rework.links_to_fetch(conn)
+            # 3. Settling before the fetch does not close it.
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 1
+
+        # 4. The fetch: link to `extracted`, body replaced, article to `cleaned`.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE candidate_links SET status = 'extracted' WHERE id = :id"),
+                {"id": link_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE articles SET status = 'cleaned', text = 'the whole story' WHERE id = :id"
+                ),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert (
+                _open_rows(conn, link_id) == 1
+            ), "still open: the article owes a classification"
+            assert link_id not in rework.links_to_fetch(
+                conn
+            ), "and it is not fetched twice"
+            assert article_id in rework.articles_in(conn, ["cleaned", "local"])
+
+        # 5. Classified: the same row carries it to enrichment.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE articles SET status = 'labeled' WHERE id = :id"),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 1
+            assert article_id in rework.articles_in(conn, ["labeled"])
+
+        # 6. Enriched: nothing is owed, and the row closes with the outcome.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE articles SET status = 'enriched' WHERE id = :id"),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 0
+            outcome = conn.execute(
+                text("SELECT outcome FROM pipeline_rework WHERE record_id = :id"),
+                {"id": link_id},
+            ).scalar()
+        assert outcome == "extracted"
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
+def test_a_rewind_is_flagged_once_and_an_earlier_rewind_can_be_flagged_later():
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix)
+    try:
+        with engine.connect() as conn:
+            first = refetch.mark(conn, [article_id], by="damon", reason="teaser")
+        assert first["marked"] == 1 and first["queued_for_rework"] == 0
+        with engine.connect() as conn:
+            assert _open_rows(conn, link_id) == 0, "without --rework nothing is flagged"
+            again = refetch.mark(
+                conn, [article_id], by="damon", reason="teaser", rework=True
+            )
+            twice = refetch.mark(
+                conn, [article_id], by="damon", reason="teaser", rework=True
+            )
+        assert again["already"] == 1 and again["queued_for_rework"] == 1
+        assert twice["queued_for_rework"] == 0, "one open row per link"
+        with engine.connect() as conn:
+            assert _open_rows(conn, link_id) == 1
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
+def test_giving_up_on_a_rewind_stops_asking_housekeeping():
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix)
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [article_id], by="damon", reason="teaser", rework=True)
+            assert refetch.clear(conn, [article_id]) == 1
+            assert _open_rows(conn, link_id) == 0
+            assert link_id not in rework.links_to_fetch(conn)
+            status = conn.execute(
+                text("SELECT status FROM candidate_links WHERE id = :id"),
+                {"id": link_id},
+            ).scalar()
+        assert status == "extracted"
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
+def test_a_first_fetch_still_behaves_as_before():
+    """A link at `article` with no article keeps its row; one whose status left
+    `article` with nothing downstream closes."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    source_id, link_id = str(uuid.uuid4()), f"rh-first-{suffix}"
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO sources (id, host, host_norm) VALUES (:id, :h, :h)"),
+            {"id": source_id, "h": f"{suffix}.example"},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO candidate_links (id, url, source, source_id, status, discovered_at) VALUES (:id, :url, 't', :sid, 'article', now())"
+            ),
+            {"id": link_id, "url": f"https://{suffix}.example/", "sid": source_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO pipeline_rework (record_type, record_id, stage, reason, requested_by) VALUES ('candidate_link', :id, 'extract', 'r', 't')"
+            ),
+            {"id": link_id},
+        )
+    try:
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 1
+            assert link_id in rework.links_to_fetch(conn)
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE candidate_links SET status = 'not_article' WHERE id = :id"
+                ),
+                {"id": link_id},
+            )
+        with engine.connect() as conn:
+            rework.settle(conn)
+            assert _open_rows(conn, link_id) == 0
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM pipeline_rework WHERE record_id = :id"),
+                {"id": link_id},
+            )
+            conn.execute(
+                text("DELETE FROM candidate_links WHERE id = :id"), {"id": link_id}
+            )
+            conn.execute(text("DELETE FROM sources WHERE id = :id"), {"id": source_id})

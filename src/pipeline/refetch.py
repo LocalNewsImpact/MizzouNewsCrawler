@@ -95,6 +95,26 @@ _ARTICLES_TO_MARK = text("""
 
 _MARK_LINK = text("UPDATE candidate_links SET status = :refetch WHERE id = :link_id")
 
+#: One open `pipeline_rework` row for the link, so a housekeeping run -- which
+#: serves ONLY flagged records -- fetches it, and then classifies and enriches
+#: the article through the flag it inherits from its link. Written at most once
+#: per link: a second open row would be a second attempt counter.
+_QUEUE_FOR_REWORK = text("""
+    INSERT INTO pipeline_rework (record_type, record_id, stage, reason, requested_by)
+    SELECT 'candidate_link', :link_id, 'extract', :reason, :by
+     WHERE NOT EXISTS (
+           SELECT 1 FROM pipeline_rework
+            WHERE record_type = 'candidate_link' AND record_id = :link_id
+              AND done_at IS NULL)
+""")
+
+#: A rewind that is given up on stops asking housekeeping too.
+_CLOSE_REWORK = text("""
+    UPDATE pipeline_rework SET done_at = now(), outcome = 'refetch_cleared'
+     WHERE done_at IS NULL AND record_type = 'candidate_link'
+       AND record_id IN (SELECT candidate_link_id FROM articles WHERE id = ANY(:ids))
+""")
+
 #: The previous link status is recorded because it is the only way back: it
 #: is what `give_up` restores when the fetch is not going to succeed, so the
 #: link stops claiming it owes work.
@@ -251,6 +271,7 @@ def mark(
     dry_run: bool = False,
     replay: bool = False,
     archive_root: str | None = None,
+    rework: bool = False,
 ) -> dict:
     """Rewind these articles' links so extraction will fetch them again.
 
@@ -264,6 +285,16 @@ def mark(
     and fetching it again costs a request, a credentialed session and the
     host's patience, and may no longer return the same page. An article with
     no capture recorded is rewound for an ordinary fetch.
+
+    `rework` also flags each link in `pipeline_rework`, which makes the rewind a
+    HOUSEKEEPING record: `argo submit --from cronworkflow/news-housekeeping`
+    fetches exactly these links, then classifies and enriches their articles,
+    and touches nothing else. Without it a rewound link waits in the general
+    queue beside every other link awaiting extraction, and the only way to
+    re-fetch a chosen set was to pause every other source first -- 38 sources
+    for ten examiner.net stories on 2026-12-05, and 80 for a sample from five
+    hosts with no login. A link already rewound is flagged too, so a list
+    marked earlier can be sent through housekeeping afterwards.
     """
     if not by or not by.strip():
         raise Refused("a rewind needs --by: who asked for it")
@@ -276,11 +307,26 @@ def mark(
     found = {r["id"]: dict(r) for r in rows}
     missing = [i for i in article_ids if i not in found]
 
-    marked = already = replays = 0
+    marked = already = replays = queued = 0
     now = datetime.now(timezone.utc).isoformat()
+
+    def queue(link_id: str) -> int:
+        if not rework or dry_run:
+            return 0
+        result = session.execute(
+            _QUEUE_FOR_REWORK,
+            {
+                "link_id": link_id,
+                "reason": f"refetch: {reason.strip()}",
+                "by": by.strip(),
+            },
+        )
+        return getattr(result, "rowcount", 0) or 0
+
     for article_id, row in found.items():
         if row["link_status"] == REFETCH:
             already += 1
+            queued += queue(row["candidate_link_id"])
             continue
         uri = replay_uri(row["raw_gcs_path"], archive_root) if replay else None
         replays += uri is not None
@@ -304,6 +350,7 @@ def mark(
         session.execute(
             _MARK_LINK, {"link_id": row["candidate_link_id"], "refetch": REFETCH}
         )
+        queued += queue(row["candidate_link_id"])
         marked += 1
 
     if not dry_run:
@@ -315,6 +362,7 @@ def mark(
         "missing": len(missing),
         "missing_ids": missing,
         "replay": replays,
+        "queued_for_rework": queued,
     }
 
 
@@ -345,6 +393,7 @@ def clear(session: Session, article_ids: list[str], *, dry_run: bool = False) ->
     result = session.execute(
         _RESTORE_LINK, {"ids": list(article_ids), "refetch": REFETCH}
     )
+    session.execute(_CLOSE_REWORK, {"ids": list(article_ids)})
     session.commit()
     return getattr(result, "rowcount", 0)
 
