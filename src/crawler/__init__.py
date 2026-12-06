@@ -2903,7 +2903,12 @@ class ContentExtractor:
             outcome,
             reason=f"browser navigation answered HTTP {nav_status}",
         )
-        return nav_status == 403 and fail_over(host)
+        # One rule for when a route asks again through the other proxy
+        # (`proxy_router.moves_to_the_other_proxy`): a refusal at this
+        # address, not a rate limit. This route used to switch on 403 only.
+        return proxy_router.moves_to_the_other_proxy(outcome, nav_status) and fail_over(
+            host
+        )
 
     def _navigate_after_failover(self, driver, url: str):
         """Load ``url`` again through the Squid the session failed over to.
@@ -4900,12 +4905,20 @@ class ContentExtractor:
             # that could not be reached is marked down for every publisher; a
             # refusal backs it off for this one; the publisher's own 5xx says
             # nothing. Every failure here used to count against the proxy.
+            outcome = proxy_router.outcome_of(http_status, error=e)
             self._record_proxy_outcome(
                 domain,
                 self.domain_router_proxy.get(domain),
-                proxy_router.outcome_of(http_status, error=e),
+                outcome,
                 reason=str(e)[:200],
             )
+            # The proxy is chosen when the session is built and kept with it.
+            # Where the outcome is a reason to move, the session is dropped so
+            # the next request for this publisher asks the router again --
+            # which now knows. This route recorded the failure and went on
+            # sending through the same proxy for the rest of the run.
+            if proxy_router.moves_to_the_other_proxy(outcome, http_status):
+                self._forget_domain_session(domain)
             self._handle_connection_error_with_proxy_escalation(domain, e)
             raise
 

@@ -136,6 +136,17 @@ spec:
               secretKeyRef:
                 name: squid-proxy-credentials
                 key: selenium-proxy-url
+          # The second Squid, as the extraction worker has it. Without it this
+          # step could only ever sign in through the first: on 2026-12-05 two
+          # publishers assigned to the second were "witnessed" here through
+          # the first, and the next day's fetch, routed to the second, could
+          # not load their login pages.
+          - name: MIZZOU_SQUID_PROXY_URL
+            valueFrom:
+              secretKeyRef:
+                name: squid-proxy-credentials
+                key: mizzou-squid-proxy-url
+                optional: true
           # Secret Manager project for the publisher-auth-* credentials.
           - name: GOOGLE_CLOUD_PROJECT
             value: "mizzou-news-crawler"
