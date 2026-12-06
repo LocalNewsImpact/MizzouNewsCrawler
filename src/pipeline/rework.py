@@ -81,6 +81,22 @@ MAX_ATTEMPTS = 3
 ABANDONED = "failed_max_attempts"
 
 
+#: The status a fetch leaves an article in until cleaning has read it.
+#:
+#: No housekeeping stage selects on it, so `settle` took it for "nothing left
+#: owing". The extraction step settles at the end of every batch and cleans
+#: once, after the last one, so every re-fetched article passed through this
+#: status with its row open -- and lost it. On 2026-12-06 five Mexico Ledger
+#: stories were re-fetched as full text; three rows closed in that gap, and
+#: those three stayed at `cleaned` with the label and the "paywall_stub" skip
+#: they had been given as teasers. One of them names its venue and street
+#: address in its first sentence and had no place.
+#:
+#: Cleaning moves it to `cleaned`, `local` or `wire`, and the row is judged on
+#: that.
+AWAITING_CLEANING = "extracted"
+
+
 def _stage_statuses(record_type: str) -> list[str]:
     """Every status a housekeeping stage reads for this kind of record.
 
@@ -208,7 +224,9 @@ def settle(session) -> int:
 
     The outcome recorded is that status, so "what did housekeeping do" is
     answerable afterwards. A record still at `cleaned` or `labeled` keeps
-    its row and the next step of the same run takes it.
+    its row and the next step of the same run takes it. So does an article
+    still at `extracted`: it has been fetched and not yet cleaned, which is
+    work owing although no stage's selection names it (`AWAITING_CLEANING`).
     """
     closed = session.execute(
         text(
@@ -267,7 +285,7 @@ def settle(session) -> int:
             ")"
         ),
         {
-            "articles": _stage_statuses("article"),
+            "articles": [*_stage_statuses("article"), AWAITING_CLEANING],
             "links": _stage_statuses("candidate_link"),
             "refetch": REFETCH,
         },
