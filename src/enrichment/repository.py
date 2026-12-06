@@ -27,7 +27,7 @@ from src.enrichment.fips import (
 from src.enrichment.grounding import grounded, support_for
 from src.enrichment.profiles import POINT_SCOPES, Profile, parse_profile
 from src.enrichment.reground import regrounded
-from src.enrichment.resolve import norm, resolve_point
+from src.enrichment.resolve import norm, resolve_point, single_venue
 from src.enrichment.types import ArticleInput, EnrichmentOutcome
 from src.utils.boilerplate import strip_premium_notice
 
@@ -971,8 +971,46 @@ def story_point(
     point = None
     geoid = None
     if places_payload:
-        # A point is resolved only at point scope. Regional keeps its places
-        # rows (each with a per-place GEOID) and no story-level point.
+        # A point is resolved at point scope, and for a regional story that
+        # names one specific venue (below). Any other regional story keeps
+        # its places rows (each with a per-place GEOID) and no story-level
+        # point.
+        #
+        # A COUNTY EVENT HELD AT ONE ADDRESS HAS A LOCATION (2026-12-06).
+        #
+        # "100th annual Audrain County Soils and Crop Conference set for
+        # March 2" opens: "...will be held ... at the top floor of the Hart
+        # Career Center at 905 Wade St., Mexico." The scope is regional --
+        # the conference is the county's -- and the 2026-08-21 rule gave
+        # every regional story no point, so the venue was extracted,
+        # stored, and not used. The scope label is unchanged; the story is
+        # placed at the venue's town, by the same gazetteer and the same
+        # "the article says so" test as any other point. A venue with no
+        # town falls to its county.
+        if scope_category == "regional":
+            venue = single_venue(places_payload)
+            if venue is not None:
+                v_state = venue.get("state")
+                if isinstance(v_state, dict):
+                    v_state = v_state.get("abbr") or v_state.get("name")
+                v_state = v_state or article.publication_state
+                v_city = (venue.get("city") or "").strip()
+                v_county = (venue.get("county") or "").strip()
+                if v_city and v_state and _says(article, v_city, named_places):
+                    hit = place_geoid(v_city, v_state)
+                    if hit is not None and hit.level != "state":
+                        point = (v_city, "single_venue")
+                        geoid = hit
+                if (
+                    geoid is None
+                    and v_county
+                    and v_state
+                    and _says(article, v_county, named_places)
+                ):
+                    hit = county_geoid(v_county, v_state)
+                    if hit is not None:
+                        point = (v_county, "single_venue_county")
+                        geoid = hit
         if scope_category in POINT_SCOPES:
             # The claim chain (decided 2026-08-21): the model's central-
             # geography designation first, the name-match heuristic second,
@@ -1031,9 +1069,10 @@ def story_point(
                 if geoid is not None and geoid.level == "state":
                     geoid = None
                     point = None
-    # Story-level fallbacks (decided 2026-08-21). regional gets NO story-level
+    # Story-level fallbacks (decided 2026-08-21). regional gets NO fallback
     # code: its geography is the per-place GEOIDs on its mentions — a state
-    # championship matters to the two teams' cities, not to the state.
+    # championship matters to the two teams' cities, not to the state. (A
+    # regional story naming one addressed venue was placed above.)
     # statewide keeps the state code (legislation genuinely is statewide).
     # Unresolved city/neighborhood stories take the publication's own city as
     # an assumed place. national/international/other stay null.
