@@ -88,7 +88,23 @@ CONFIRMED = "accept"
 #: was held again: "Regularly scheduled audits begin for Miller County" was
 #: restored on 2026-09-14 and was held on not_news_gate again on 2026-12-06.
 #: Seven more restored that day would have looped the same night.
-GATE_ONLY_CLAIMS = frozenset({"not_news_gate"})
+#:
+#: 2026-12-07. `enrichment_skipped` is the same case: only enrichment writes
+#: that status, so a restore of it is a ruling on the gate's paywall call,
+#: whichever queue recorded it. Two stories a reviewer restored from a
+#: paywall skip on 12-06 were skipped again on 12-07 -- "Signups for
+#: Montgomery County Fair Queen contestants are underway" by the model, a
+#: Christian County Headliner story by the rule.
+GATE_ONLY_CLAIMS = frozenset({"not_news_gate", "enrichment_skipped"})
+
+#: Answers that overrule a paywall call: the console's claim (the status) or
+#: either of the two skip reasons the call is recorded under.
+PAYWALL_ANSWERS = frozenset({"enrichment_skipped", "paywall_stub", "paywall_stub_rule"})
+
+
+def paywall_overruled(answered: frozenset[str]) -> bool:
+    """Whether a person has said a body called a paywall stub is a story."""
+    return bool(answered & PAYWALL_ANSWERS)
 
 
 def answered_claims(metadata: dict | None) -> frozenset[str]:
