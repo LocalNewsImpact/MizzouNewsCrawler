@@ -577,7 +577,7 @@ def test_it_runs_even_when_enrichment_fails():
     """THE DEFECT THIS REPLACED, asserted directly. A sixth step is
     unreachable on a failed enrichment; an exit handler is not. If anyone
     moves it back into `steps`, this fails."""
-    names = [s[0]["name"] for s in _templates()["housekeeping"]["steps"]]
+    names = [s["name"] for g in _templates()["housekeeping"]["steps"] for s in g]
     assert "apply-manual-geography" not in names
     assert names[-1] == "enrich"
 

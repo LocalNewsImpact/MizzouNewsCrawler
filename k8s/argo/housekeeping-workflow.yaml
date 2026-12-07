@@ -220,17 +220,13 @@ spec:
     # nobody, since the queue's `requires_login=False` is an assertion and not
     # an absent filter.
     #
-    # SEQUENTIAL, in its own step group, and `withParam` deliberately absent.
+    # In the same step group as the anonymous workers, classify and enrich:
+    # extraction, classification and enrichment run concurrently. The work
+    # queue's `_assign_domains_to_worker` keeps two workers off one publisher.
     #
-    # NOT for safety. The queue's `_assign_domains_to_worker` excludes every
-    # domain held by another active worker, so two workers can never be on the
-    # same publisher at once -- it is designed explicitly not to do that. An
-    # earlier version of this comment claimed otherwise and was wrong.
-    #
-    # One worker because one is enough for a rework backlog, and because each
-    # additional one costs a driver and its own logins -- more logins over time,
-    # not concurrent ones. Fanning out is a throughput decision available later.
-    - - name: extract-credentialed
+    # `withParam` deliberately absent: one worker is enough for a rework
+    # backlog, and each additional one costs a driver and its own logins.
+      - name: extract-credentialed
         template: extraction-step
         when: "{{steps.anything-owed.outputs.result}} != 0"
         arguments:
@@ -256,7 +252,8 @@ spec:
             value: "21600"
 
     # 3. Articles a decision sent back to `cleaned`, and only those.
-    - - name: classify
+    #    Concurrent with extraction.
+      - name: classify
         template: classify-step
         when: "{{steps.anything-owed.outputs.result}} != 0"
         arguments:
@@ -267,8 +264,8 @@ spec:
     # 4. Articles owing enrichment, and only those -- through `backfill`,
     #    which takes a named set. Never `enrich run`, which takes every
     #    article at `labeled`: 85,189 of them, and a ceiling that would be
-    #    spent on records nobody asked about.
-    - - name: enrich
+    #    spent on records nobody asked about. Concurrent with extraction.
+      - name: enrich
         template: enrich-step
         when: "{{steps.anything-owed.outputs.result}} != 0"
         arguments:
