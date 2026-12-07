@@ -1539,7 +1539,16 @@ def handle_extraction_command(args) -> int:
             # 2026-12-06 after three such batches (vandalialeader.com,
             # elsberrydemocrat.com, hermannadvertisercourier.com) with 880
             # links still owed on 35 other sites.
-            handed_out = bool(result.get("domains_processed"))
+            #
+            # Read from `handed_out`, not `domains_processed`: a site is added
+            # to that list only when a fetch returns a title, so a batch that
+            # was served and failed reported it empty, and the 12:00 UTC
+            # credentialed pass on 2026-12-07 still gave up after three served
+            # batches (kansascity.com, elsberrydemocrat.com, kansascity.com)
+            # with southmissouriannews.com and chillicothenews.com owed.
+            handed_out = bool(
+                result.get("handed_out") or result.get("domains_processed")
+            )
             if articles_processed > 0 or handed_out:
                 empty_polls = 0
             if articles_processed == 0 and handed_out:
@@ -3808,6 +3817,9 @@ def _process_batch(
 
         return {
             "processed": processed,
+            # Links the queue handed this batch, fetched or not. The loop
+            # reads it to tell a served batch from an empty poll.
+            "handed_out": len(rows),
             "skipped_domains": len(skipped_domains),
             "domains_processed": domains_processed,
             "same_domain_consecutive": same_domain_consecutive,

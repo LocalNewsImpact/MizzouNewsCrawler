@@ -22,7 +22,10 @@ WAIT = {"processed": 0}
 
 
 def _served(n, domain="a.example"):
-    return {"processed": n, "domains_processed": [domain]}
+    # As `_process_batch` returns it: a site enters `domains_processed` only
+    # on a fetch that returned a title, so a batch that fetched nothing has
+    # the list empty and only `handed_out` says it was served.
+    return {"processed": n, "handed_out": 3, "domains_processed": [domain] if n else []}
 
 
 def _run(results, *, batches, rework=True):
@@ -87,6 +90,16 @@ def test_a_served_batch_that_fetched_nothing_is_not_an_empty_poll():
     # Three handed-out batches of 404s, then more work: the pass carries on.
     results = [_served(0, "x"), _served(0, "y"), _served(0, "z"), _served(3, "w")]
     assert _run(results, batches=24) == 5  # the fifth call finds nothing owed
+
+
+@pytest.mark.unit
+def test_the_batch_reports_how_many_links_it_was_handed():
+    """2026-12-07 12:00 UTC: three served batches that fetched nothing still
+    ended the credentialed pass, because the loop read `domains_processed`."""
+    import inspect
+
+    source = inspect.getsource(extraction._process_batch)
+    assert '"handed_out": len(rows),' in source
 
 
 @pytest.mark.unit
