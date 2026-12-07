@@ -49,23 +49,15 @@ spec:
       # `pipeline_rework`. These keep one night's run inside its window.
       - name: extract-limit
         value: "25"
-      - name: extract-batches
-        value: "8"
-      # The logged-in pass gets its own count, because its batches are slow by
-      # design and 8 of them is a small part of the window.
+      # NO BATCH COUNT. Each extraction pass works the rework set until the
+      # work queue says it is done: `extract` without `--batches` processes
+      # all available, and a rework pass ends on "nothing owes a fetch" or
+      # when every host it still owes is in the queue's cooldown. Pacing is
+      # the queue's -- 3 stories a hand-out, then the host cools down.
       #
-      # Measured on 2026-12-06 (news-housekeeping-1796580000): 8 batches took
-      # 40 minutes and re-fetched 14 stories -- one publisher per batch, at
-      # most 3 stories, 90-180 s between requests and a 420 s batch sleep.
-      # At 8 batches and six runs a day, 717 queued stories were 5 to 8 days
-      # of work.
-      #
-      # 24 batches is about 120 minutes. With the steps before it (about 15
-      # minutes) and classify and enrich after (about 10), the run ends
-      # inside the cron's 3-hour deadline with room to spare; the next run
-      # starts at the next slot. The pause between requests is unchanged.
-      - name: extract-credentialed-batches
-        value: "24"
+      # The counts that were here (8 anonymous, 24 logged-in) were sized for
+      # the per-request pause #771 removed. On 2026-12-07 24 batches took 20
+      # minutes and each run then sat idle with 485 logged-in stories owed.
       - name: classify-limit
         value: "500"
       # Enrichment spends money. `backfill` takes the named set and the
@@ -198,8 +190,6 @@ spec:
           parameters:
           - name: limit
             value: "{{inputs.parameters.extract-limit}}"
-          - name: batches
-            value: "{{inputs.parameters.extract-batches}}"
           - name: worker-pool
             value: "anonymous"
           - name: cpu-request
@@ -247,8 +237,6 @@ spec:
           parameters:
           - name: limit
             value: "{{inputs.parameters.extract-limit}}"
-          - name: batches
-            value: "{{inputs.parameters.extract-credentialed-batches}}"
           - name: worker-pool
             value: "authenticated"
           - name: cpu-request
@@ -313,7 +301,6 @@ spec:
       # would let a step that passes nothing look correct, which is the
       # shape that made `classify-step` fail at submit.
       - name: limit
-      - name: batches
       # Which hosts this pass draws from. A FLAG, not an env var: this template
       # DEFINES the shared `&db_env` anchor that `classify-step` and
       # `enrich-step` alias, so an input-referencing entry in that list hands
@@ -393,7 +380,6 @@ spec:
           exec /usr/local/bin/xvfb-wrapper.sh python -m src.cli.cli_modular extract \
             --rework \
             --limit "{{inputs.parameters.limit}}" \
-            --batches "{{inputs.parameters.batches}}" \
             --worker-pool "{{inputs.parameters.worker-pool}}"
       envFrom:
         - configMapRef:
