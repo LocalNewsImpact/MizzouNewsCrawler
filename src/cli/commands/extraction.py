@@ -2242,32 +2242,6 @@ def _process_batch(
             # other fails here loudly rather than silently going None.
             url_id, url, source, status, canonical_name, link_meta = row
 
-            # A rewound link pays for THIS try, here, because this is where it
-            # gets one. Charged per fetch rather than per batch: a batch
-            # selects more links than it reaches, and charging the selection
-            # retired ten ptleader links on 2026-09-19 that were never
-            # fetched. A link at the bound is given up on and skipped.
-            if status == REFETCH:
-                from src.pipeline.refetch import spend_attempt
-
-                if spend_attempt(session, [str(url_id)]):
-                    logger.info("refetch: gave up on %s after the last try", url)
-                    try:
-                        session.commit()
-                    except Exception:
-                        logger.exception(
-                            "refetch: could not record giving up on %s", url
-                        )
-                        session.rollback()
-                    continue
-
-            # A housekeeping record pays for THIS try, here, for the same
-            # reason: this is the fetch. See the note where the set is read.
-            if getattr(args, "rework", False) is True:
-                if _count_rework_attempt(session, [str(url_id)]):
-                    logger.info("rework: gave up on %s after the last try", url)
-                    continue
-
             # Extract domain for failure tracking
             from urllib.parse import urlparse
 
@@ -2302,6 +2276,38 @@ def _process_batch(
                 )
                 skipped_domains.add(domain)
                 continue
+
+            # A rewound link pays for THIS try, here, because this is where it
+            # gets one. Charged per fetch rather than per batch: a batch
+            # selects more links than it reaches, and charging the selection
+            # retired ten ptleader links on 2026-09-19 that were never
+            # fetched. A link at the bound is given up on and skipped.
+            #
+            # After the skips above, not before them. On 2026-12-07 a News
+            # Tribune story answering 500 put the host out of the batch twice,
+            # and the other story in the batch -- which answers 200 -- was
+            # charged on both and given up on at its third turn without one
+            # request made for it.
+            if status == REFETCH:
+                from src.pipeline.refetch import spend_attempt
+
+                if spend_attempt(session, [str(url_id)]):
+                    logger.info("refetch: gave up on %s after the last try", url)
+                    try:
+                        session.commit()
+                    except Exception:
+                        logger.exception(
+                            "refetch: could not record giving up on %s", url
+                        )
+                        session.rollback()
+                    continue
+
+            # A housekeeping record pays for THIS try, here, for the same
+            # reason: this is the fetch. See the note where the set is read.
+            if getattr(args, "rework", False) is True:
+                if _count_rework_attempt(session, [str(url_id)]):
+                    logger.info("rework: gave up on %s after the last try", url)
+                    continue
 
             operation_id = f"ex_{batch_num}_{url_id}"
             article_id = str(uuid.uuid4())

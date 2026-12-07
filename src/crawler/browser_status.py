@@ -80,6 +80,17 @@ def _events(entries: list[dict], method: str = RESPONSE_EVENT) -> Any:
             yield message.get("params") or {}
 
 
+#: Pages Chrome serves itself: the new-tab page and its frames, settings,
+#: blank tabs. None of them is where a navigation to a publisher went.
+CHROMES_OWN_PAGES: tuple[str, ...] = (
+    "chrome://",
+    "chrome-untrusted://",
+    "chrome-search://",
+    "about:",
+    "devtools://",
+)
+
+
 def document_status(entries: list[dict]) -> tuple[int | None, str | None]:
     """Return (status, final_url) for the navigation, or (None, None).
 
@@ -95,6 +106,16 @@ def document_status(entries: list[dict]) -> tuple[int | None, str | None]:
     anywhere. The first document response names the frame that was navigated;
     a document in any other frame is furniture. An event with no `frameId`
     (older Chrome, hand-made logs) is taken as the page's own.
+
+    Chrome's own pages are never the navigation. A fresh driver's log starts
+    with Chrome's own new-tab page, whose `chrome-untrusted://new-tab-page/
+    one-google-bar` frame arrived first and was taken as the page's frame --
+    so every document of the article's frame was skipped as furniture. On
+    2026-12-07 a News Tribune story was logged as "followed ... to
+    chrome-untrusted://new-tab-page/one-google-bar (HTTP 200)"; the page had
+    answered 500, and the next try, on a driver with an empty log, said so.
+    The PDF viewer (`chrome-extension://`) is not one of them: a navigation
+    that ends there is the publisher's PDF, and `is_pdf_viewer` reads it.
     """
     status: int | None = None
     final_url: str | None = None
@@ -105,6 +126,8 @@ def document_status(entries: list[dict]) -> tuple[int | None, str | None]:
             continue
         code = response.get("status")
         if not isinstance(code, int):
+            continue
+        if str(response.get("url") or "").startswith(CHROMES_OWN_PAGES):
             continue
         frame = params.get("frameId")
         if page_frame is None:

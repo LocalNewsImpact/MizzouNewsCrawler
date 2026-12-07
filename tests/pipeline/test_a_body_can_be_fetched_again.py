@@ -491,10 +491,10 @@ class TestAnAttemptIsARequestNotABatch:
         housekeeping = self.SOURCE.index(
             "_count_rework_attempt(session, [str(url_id)])"
         )
-        skipped = self.SOURCE.index(
-            "# Skip domains that already hit the per-batch limit"
-        )
-        assert rewound < housekeeping < skipped
+        # After the skips: a link put out of the batch is not fetched, so it
+        # is not charged (News Tribune, 2026-12-07).
+        skipped = self.SOURCE.index("if extractor._check_rate_limit(domain):")
+        assert skipped < rewound < housekeeping
 
     def test_only_a_housekeeping_run_charges_it(self):
         at = self.SOURCE.index("_count_rework_attempt(session, [str(url_id)])")
