@@ -81,6 +81,14 @@ def _source_fields(row: dict, host: str, host_norm: str) -> dict:
                 "source": row.get("source", ""),
                 "address_source": row.get("address_source", ""),
                 "owner_source": row.get("owner_source", ""),
+                # Carried when the list has them (LNI Illinois, 2026-12-07):
+                # the list's own publishing days, and every paper a shared
+                # site publishes, since a source is one per site.
+                **{
+                    key: row[key]
+                    for key in ("days_published", "papers", "lat", "lon")
+                    if row.get(key)
+                },
             }
         ),
     }
@@ -89,6 +97,12 @@ def _source_fields(row: dict, host: str, host_norm: str) -> dict:
 def _parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", required=True, help="Path to the sources CSV")
+    # The dataset this CSV loads into. Defaults are the WSU dataset the
+    # script was written for; another list passes its own.
+    parser.add_argument("--slug", default=DATASET_SLUG)
+    parser.add_argument("--label", default=DATASET_LABEL)
+    parser.add_argument("--name", default=DATASET_NAME)
+    parser.add_argument("--description", default=DATASET_DESCRIPTION)
     parser.add_argument(
         "--commit",
         action="store_true",
@@ -112,14 +126,14 @@ def main(argv=None) -> int:
     with db.get_session() as session:
         dataset_id = session.execute(
             text("SELECT id FROM datasets WHERE slug = :slug"),
-            {"slug": DATASET_SLUG},
+            {"slug": args.slug},
         ).scalar_one_or_none()
 
         if dataset_id:
-            print(f"Dataset {DATASET_SLUG} already exists ({dataset_id})")
+            print(f"Dataset {args.slug} already exists ({dataset_id})")
         else:
             dataset_id = str(uuid.uuid4())
-            print(f"CREATE dataset {DATASET_SLUG} ({dataset_id})")
+            print(f"CREATE dataset {args.slug} ({dataset_id})")
             if args.commit:
                 session.execute(
                     # ingested_at is NOT NULL in production and has no server
@@ -135,10 +149,10 @@ def main(argv=None) -> int:
                         """),
                     {
                         "id": dataset_id,
-                        "slug": DATASET_SLUG,
-                        "label": DATASET_LABEL,
-                        "name": DATASET_NAME,
-                        "description": DATASET_DESCRIPTION,
+                        "slug": args.slug,
+                        "label": args.label,
+                        "name": args.name,
+                        "description": args.description,
                         "ingested_by": "load_washington_sources",
                         "metadata": json.dumps(
                             {"source_file": args.csv, "total_rows": len(rows)}
