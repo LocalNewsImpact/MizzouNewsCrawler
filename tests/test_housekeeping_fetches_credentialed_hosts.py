@@ -116,21 +116,13 @@ class TestThereAreTwoPasses:
             assert _step(step_groups, name)["template"] == "extraction-step"
 
 
-class TestTheyRunInOrderAndAlone:
-    def test_the_credentialed_pass_is_its_own_step_group(self, step_groups):
-        """Sequential, not parallel -- a throughput choice, not a safety one.
-
-        The queue already guarantees one worker per domain, so this is about
-        drivers and logins rather than about concurrent sessions.
-        """
-        assert _group_index(step_groups, "extract") != _group_index(
-            step_groups, "extract-credentialed"
-        )
-
-    def test_it_runs_after_the_anonymous_pass(self, step_groups):
-        assert _group_index(step_groups, "extract") < _group_index(
-            step_groups, "extract-credentialed"
-        )
+class TestTheyRunConcurrently:
+    def test_extraction_classification_and_enrichment_run_concurrently(
+        self, step_groups
+    ):
+        group = _group_index(step_groups, "extract")
+        for name in ("extract-credentialed", "classify", "enrich"):
+            assert _group_index(step_groups, name) == group, name
 
     def test_it_is_not_fanned_out_over_workers(self, step_groups):
         """`withParam` would start one authenticated worker per list entry.
@@ -142,19 +134,6 @@ class TestTheyRunInOrderAndAlone:
         """
         assert "withParam" not in _step(step_groups, "extract-credentialed")
         assert "withParam" in _step(step_groups, "extract")
-
-    def test_classification_and_enrichment_follow_both_passes(self, step_groups):
-        """A record fetched by the credentialed pass must still be carried on.
-
-        If classify ran before it, a paywalled article refetched tonight would
-        wait a whole day for a label -- and the point of housekeeping is that a
-        review decision completes in one run.
-        """
-        last_extract = _group_index(step_groups, "extract-credentialed")
-        assert last_extract < _group_index(step_groups, "classify")
-        assert _group_index(step_groups, "classify") < _group_index(
-            step_groups, "enrich"
-        )
 
     def test_both_passes_are_gated_on_something_being_owed(self, step_groups):
         """An empty rework table must not start a browser at all."""

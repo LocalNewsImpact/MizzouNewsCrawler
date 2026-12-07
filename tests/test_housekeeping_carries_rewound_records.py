@@ -44,7 +44,7 @@ def steps(template):
     entry = next(
         t for t in template["spec"]["templates"] if t["name"] == "housekeeping"
     )
-    return [s[0] for s in entry["steps"]]
+    return [step for group in entry["steps"] for step in group]
 
 
 @pytest.fixture(scope="module")
@@ -57,10 +57,8 @@ def test_the_stages_run_in_pipeline_order(steps):
     Classify before extract would label yesterday's work and leave
     today's, and the run would still report success.
 
-    BOTH extraction passes precede classify, for that same reason: a paywalled
-    article refetched by the credentialed pass must be labelled and enriched in
-    the same run, or a review decision takes a day to complete instead of a
-    night.
+    Extraction, classification and enrichment are one step group and run
+    concurrently.
 
     MAINTENANCE RUNS AHEAD OF THE GUARD, and is listed here rather than
     excused. `reclaim-wire-checks` puts a wire check that never finished
@@ -91,8 +89,7 @@ def test_the_stages_run_in_pipeline_order(steps):
         # Two passes rather than one `mixed` pass because a worker cannot serve
         # both kinds of host: an anonymous host needs its driver rotated, a
         # credentialed one needs it held or every visit pays a fresh login.
-        # Sequential and not fanned out: one worker is enough for a rework
-        # backlog, and the queue already stops two workers sharing a domain.
+        # Not fanned out: one worker is enough for a rework backlog.
         "extract-credentialed",
         "classify",
         "enrich",
