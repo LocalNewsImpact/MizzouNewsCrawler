@@ -68,4 +68,6 @@ def test_the_miller_county_row_reaches_the_gate_answered():
 
 
 def test_the_gate_only_claims_are_the_gates():
-    assert hold.GATE_ONLY_CLAIMS == frozenset({NOT_NEWS_SKIP_REASON})
+    assert hold.GATE_ONLY_CLAIMS == frozenset(
+        {NOT_NEWS_SKIP_REASON, "enrichment_skipped"}
+    )

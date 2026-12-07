@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.enrichment import adapter
+from src.enrichment import adapter, hold
 from src.enrichment.gate import (
     BOILERPLATE_SKIP_REASON,
     HEURISTIC_REJECT,
@@ -152,6 +152,9 @@ def enrich_article(
         # came back to `labeled`; refusing it on the same finding would undo
         # that decision by a stage that never knew it was made.
         answered = article.answered
+        # A paywall call a person overruled is not made again, by the rule
+        # or by the model. The rule never read `answered` at all.
+        paywall_answered = hold.paywall_overruled(answered)
         walled = article.capture if article.capture is not None else article.content
         if (
             boilerplate_score(walled) >= HEURISTIC_REJECT
@@ -162,7 +165,7 @@ def enrich_article(
         # decisive wall settles it on its own; a weaker prompt settles it
         # only when little story came with it (measured at 100% precision
         # against production). Everything else still costs a call.
-        if paywalled_stub(walled) is not None:
+        if not paywall_answered and paywalled_stub(walled) is not None:
             return outcome(_GATE_VERDICT_STATUS["paywall"], PAYWALL_RULE_SKIP_REASON)
         gate = adapter.run_content_gate(article, model)
         results.append(gate)
@@ -172,7 +175,9 @@ def enrich_article(
         # The paid gate's "paywall" means the story is cut off. A long partial
         # story is still enriched from the part that is there -- the same rule
         # as the free pre-check, so the two cannot disagree on one body.
-        if verdict == "paywall" and long_partial_story(article.content):
+        if verdict == "paywall" and (
+            paywall_answered or long_partial_story(article.content)
+        ):
             verdict = "news"
         if (
             verdict in _GATE_VERDICT_STATUS
