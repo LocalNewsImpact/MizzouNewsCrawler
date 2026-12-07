@@ -1422,6 +1422,9 @@ def handle_extraction_command(args) -> int:
         # keeps waiting, because its queue is fed continuously.
         is_rework = getattr(args, "rework", False) is True
         empty_polls = 0
+        # Polls a rework run spent waiting out a cooldown. Not batches: see
+        # the ceiling below.
+        waits = 0
 
         # Store whether we detected single-domain dataset
         is_single_domain_dataset = domain_analysis.get("is_single_domain", False)
@@ -1435,7 +1438,14 @@ def handle_extraction_command(args) -> int:
             # only with --no-exhaust-queue, which no manifest passes, so a
             # `batches=1` test run on 2026-10-14 went on to batch 2 and took a
             # credentialed host the test had not meant to touch.
-            if batches is not None and batch_num > batches:
+            #
+            # In a rework run it counts batches the queue HANDED OUT, not
+            # polls. A poll answered "every domain is in cooldown" fetched
+            # nothing, and counting it spent the ceiling on waiting: on
+            # 2026-12-06 the 21:00 UTC anonymous pass (`--batches 8`) used
+            # two of its eight waiting out ccheadliner.com's cooldown and
+            # stopped 14 s before three owed Headliner stories came free.
+            if batches is not None and batch_num - waits > batches:
                 break
 
             # Apply batch size jitter when configured
@@ -1521,10 +1531,22 @@ def handle_extraction_command(args) -> int:
                 )
             logger.info(f"Batch {batch_num}: {result}")
 
-            # Stop if no articles were processed
-            if articles_processed > 0:
+            # Stop if no articles were processed.
+            #
+            # A batch the queue handed out is not an empty poll, whatever its
+            # fetches returned. Counting a served batch of 404s as "every
+            # domain is in cooldown" ended the 21:00 UTC credentialed pass on
+            # 2026-12-06 after three such batches (vandalialeader.com,
+            # elsberrydemocrat.com, hermannadvertisercourier.com) with 880
+            # links still owed on 35 other sites.
+            handed_out = bool(result.get("domains_processed"))
+            if articles_processed > 0 or handed_out:
                 empty_polls = 0
-            if articles_processed == 0:
+            if articles_processed == 0 and handed_out:
+                # Served and failed: the failures are recorded per link and
+                # the next batch takes the next site.
+                pass
+            elif articles_processed == 0:
                 if result.get("nothing_owed"):
                     # Not a cooldown: the rework set is empty, so no amount
                     # of waiting will produce work.
@@ -1553,6 +1575,8 @@ def handle_extraction_command(args) -> int:
                             empty_polls,
                         )
                         break
+                    if is_rework:
+                        waits += 1
                     retry_delay = int(os.getenv("WORK_QUEUE_RETRY_DELAY", "30"))
                     print(
                         f"⏳ No articles available - all domains in cooldown. "

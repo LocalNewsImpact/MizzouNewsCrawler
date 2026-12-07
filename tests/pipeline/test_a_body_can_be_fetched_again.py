@@ -344,8 +344,12 @@ class TestAReworkRunStopsWaiting:
         source = Path("src/cli/commands/extraction.py").read_text()
         guard = "if is_rework and empty_polls >= REWORK_EMPTY_POLL_LIMIT:"
         assert guard in source
-        # and the streak resets when a batch does produce work
-        assert "if articles_processed > 0:\n                empty_polls = 0" in source
+        # and the streak resets when a batch is handed out, whatever its
+        # fetches returned (run in tests/test_a_cooldown_poll_is_not_a_batch.py)
+        assert (
+            "if articles_processed > 0 or handed_out:\n                empty_polls = 0"
+            in source
+        )
 
 
 class TestAFailedRefetchGivesUp:
