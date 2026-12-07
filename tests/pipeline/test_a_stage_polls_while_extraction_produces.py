@@ -74,6 +74,38 @@ def test_owed_links_nobody_can_serve_do_not_hold_the_run():
     assert not go and "nothing fetched" in why
 
 
+def test_records_it_will_not_take_do_not_hold_the_run():
+    """2026-12-07, 3:00 pm run: three labeled stories enrich rejects every
+    pass (attempts spent; an obituary) kept it polling for over two hours."""
+    seen: dict = {}
+    session = _Session(owed=60, fetching=False, own=3)
+    go, _ = follow.keep_going(session, "enrich", seen)
+    assert go  # the first look has nothing to compare with
+    go, why = follow.keep_going(session, "enrich", seen)
+    assert not go and "unchanged by a pass" in why
+
+
+def test_a_pass_that_moved_something_keeps_it_going():
+    seen: dict = {}
+    follow.keep_going(_Session(owed=60, fetching=False, own=3), "enrich", seen)
+    go, _ = follow.keep_going(_Session(owed=59, fetching=False, own=2), "enrich", seen)
+    assert go
+
+
+def test_unchanged_counts_while_fetching_keep_it_going():
+    """Extraction still producing: the next pass may have work."""
+    seen: dict = {}
+    follow.keep_going(_Session(owed=60, fetching=True, own=3), "enrich", seen)
+    go, _ = follow.keep_going(_Session(owed=60, fetching=True, own=3), "enrich", seen)
+    assert go
+
+
+def test_main_carries_the_counts_from_pass_to_pass():
+    import inspect
+
+    assert "keep_going(s, args.stage, seen)" in inspect.getsource(follow.main)
+
+
 def test_the_ceiling_is_the_runs_not_each_passes():
     left = follow.remaining_budget(_Session(owed=1, spent=7.5), Decimal("10"), None)
     assert left == Decimal("2.5")
@@ -116,7 +148,9 @@ def _run(monkeypatch, verdicts, spent=0.0, ceiling=None, exits=None):
     monkeypatch.setattr(
         database, "DatabaseManager", lambda: _DB(_Session(1, spent=spent))
     )
-    monkeypatch.setattr(follow, "keep_going", lambda s, st: (next(answers), "why"))
+    monkeypatch.setattr(
+        follow, "keep_going", lambda s, st, seen=None: (next(answers), "why")
+    )
     monkeypatch.setattr(follow.time, "sleep", lambda s: None)
 
     def call(cmd, env):
