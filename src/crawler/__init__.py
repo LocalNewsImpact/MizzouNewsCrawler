@@ -48,7 +48,11 @@ from src.utils.bot_sensitivity_manager import BotSensitivityManager
 from src.utils.comprehensive_telemetry import ExtractionMetrics
 
 from . import proxy_router
-from .browser_errors import interstitial_error, is_pdf_viewer
+from .browser_errors import (
+    interstitial_error,
+    is_cloudflare_challenge,
+    is_pdf_viewer,
+)
 from .browser_status import read_navigation_status
 from .driver_health import (
     DriverUnresponsive,
@@ -3461,6 +3465,8 @@ class ContentExtractor:
         self._latest_raw_html_method = None
         # Set where a credentialed fetch is declined for want of a session.
         self.refused_without_session = False
+        # Set where the browser got Cloudflare's bot check instead of the page.
+        self.challenged = False
         # Set where the browser loaded a PDF instead of a page.
         self.loaded_a_pdf = False
         # The browser's status for THIS article; None until it navigates. Reset
@@ -5680,6 +5686,38 @@ class ContentExtractor:
             # Read once per navigation: get_log() CONSUMES the buffer, so a
             # second call returns only what arrived afterwards.
             nav_status, nav_final_url = read_navigation_status(driver)
+            # Recorded at once, so a page refused below still says what it got.
+            self._last_fetch_http_status = nav_status
+            self._last_navigation_status = nav_status
+            self._last_navigation_final_url = nav_final_url
+
+            # A CLOUDFLARE BOT CHECK IS A CHALLENGE, NOT A PROXY REFUSAL AND NOT
+            # AN EMPTY STORY. Cloudflare serves its interstitial with a 403, so
+            # this used to fail the proxy over and, on the other one, fail
+            # again: on 2026-12-07 St. Louis Business Journal's signed-in pages
+            # logged 181 "failures" against a working proxy, and seven stubs
+            # spent all three re-fetch tries on Cloudflare's page. Asked first,
+            # for every host: the site backs off for a while, the proxy is not
+            # blamed, and the extraction loop gives a rewound link its try back.
+            try:
+                challenged = is_cloudflare_challenge(driver.page_source)
+            except Exception:  # noqa: BLE001 - an unreadable page is not a verdict
+                challenged = False
+            if challenged:
+                domain_ = urlparse(url).netloc
+                logger.warning(
+                    "Cloudflare bot check on %s (HTTP %s): not the site's page; "
+                    "backing off %s, proxy not blamed",
+                    url,
+                    nav_status,
+                    domain_,
+                )
+                self.challenged = True
+                self._last_capture_rejection = "bot_challenge"
+                self._handle_captcha_backoff(domain_)
+                self._leave_page(driver)
+                return {}
+
             if self._report_browser_route(url, nav_status):
                 # 403: the session moved to the other Squid; ask once more.
                 retried = self._navigate_after_failover(driver, url)
