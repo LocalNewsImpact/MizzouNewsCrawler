@@ -326,8 +326,8 @@ SETTLEMENT_CATEGORY = "settlements"
 # one of them a settlement, is indexed here by the counties those features sit
 # in: one county, and the name stands for it ("Camden County"); two or more,
 # and it stands for none. Missouri has a second Greenview, a Pulaski County
-# hamlet, so Greenview alone confirms nothing -- and a story that names the
-# county is confirmed by the county's own name, which needs no rule here.
+# hamlet, so Greenview alone confirms nothing here. A story that names the
+# county is placed in it by `settlement_counties` (below).
 #
 # A name that also has a feature in a place is left to `_REBUILD_INDEX`, which
 # already counts the unplaced ones against it.
@@ -348,6 +348,41 @@ _INSERT_SETTLEMENT = text("""
     VALUES (:state, :name_norm, :place_count, NULL, :place_name, :now)
     ON CONFLICT (state, name_norm) DO NOTHING
 """)
+
+
+# A SHARED SETTLEMENT NAME IS RESOLVED BY THE COUNTY THE STORY NAMES (user,
+# 2026-12-07). The index above cannot say which Greenview a story means; the
+# story can. `settlement_counties` returns every county the name's
+# unincorporated settlements sit in, and the enrichment write path
+# (`repository.settlement_county`) keeps the one county the story names.
+_SETTLEMENT_COUNTIES = text("""
+    SELECT DISTINCT county_geoid
+      FROM gazetteer_features
+     WHERE state = :state
+       AND name_norm = :name_norm
+       AND category = :settlements
+       AND place_geoid IS NULL
+       AND county_geoid IS NOT NULL
+     ORDER BY county_geoid
+""")
+
+
+def settlement_counties(session: Session, name: str, state: str) -> list[str]:
+    """County GEOIDs of the unincorporated settlements called `name`."""
+    code = state_code(state)
+    if not code or not name or not name.strip():
+        return []
+    return [
+        row[0]
+        for row in session.execute(
+            _SETTLEMENT_COUNTIES,
+            {
+                "state": code,
+                "name_norm": normalize_name(name),
+                "settlements": SETTLEMENT_CATEGORY,
+            },
+        )
+    ]
 
 
 def _county_name(geoid: str) -> str | None:
