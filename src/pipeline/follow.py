@@ -1,0 +1,158 @@
+"""A housekeeping stage polls for its records the way the processor does.
+
+    python -m src.pipeline.follow --stage classify -- \
+        python -m src.cli.cli_modular analyze --rework ...
+    python -m src.pipeline.follow --stage enrich -- \
+        python -m src.cli.cli_modular enrich backfill --rework
+
+Classify and enrich run beside extraction (k8s/argo/housekeeping-workflow.yaml),
+but each ran ONCE, at the start: on 2026-12-07 the 9:00 run re-fetched 407
+logged-in stories while its classify step had already finished, and they sat at
+`cleaned` until the next run. The continuous processor looks for work every
+`POLL_INTERVAL` seconds (60); this does the same for the housekeeping stages:
+run the stage, wait, run it again.
+
+It stops when nothing feeding the stage is still owed -- no open
+`pipeline_rework` row whose record is at a status this stage or an earlier one
+reads, or still awaiting cleaning -- or when extraction has gone quiet (no
+article fetched for IDLE_MINUTES) and nothing is at this stage's own statuses.
+The second covers links the queue cannot serve: their rows stay open, and a
+stage waiting for them would hold the run to its deadline.
+
+ENRICHMENT SPENDS MONEY. Its ceiling (ENRICHMENT_SPEND_CEILING_USD) is the
+run's, not each pass's: every pass is given what remains of it, counted from
+`article_enrichment.cost_usd` since the stage started, and the stage stops when
+none remains.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import text
+
+logger = logging.getLogger(__name__)
+
+#: As the continuous processor (orchestration/continuous_processor.py).
+POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "60"))
+IDLE_MINUTES = int(os.getenv("FOLLOW_IDLE_MINUTES", "10"))
+CEILING_ENV = "ENRICHMENT_SPEND_CEILING_USD"
+
+
+def statuses(stage: str) -> tuple[list[str], list[str], list[str]]:
+    """(link statuses, article statuses) this stage and the ones before it read,
+    and this stage's own article statuses. From the shared contract."""
+    from lnic_contracts import pipeline_rework as contract
+
+    from src.pipeline.rework import AWAITING_CLEANING, REFETCH
+
+    order = list(contract.STAGES)
+    links, articles = {REFETCH}, {AWAITING_CLEANING}
+    for s in order[: order.index(stage) + 1]:
+        is_link = contract.record_type_for(s) == "candidate_link"
+        target = links if is_link else articles
+        target.update(contract.selects(s))
+    return sorted(links), sorted(articles), sorted(contract.selects(stage))
+
+
+_OWED = text("""
+    SELECT count(*) FROM pipeline_rework r
+     WHERE r.done_at IS NULL AND (
+       (r.record_type = 'candidate_link' AND (
+          EXISTS (SELECT 1 FROM candidate_links cl
+                   WHERE cl.id = r.record_id
+                     AND cl.status = ANY(:links))
+          OR EXISTS (SELECT 1 FROM articles a
+                      WHERE a.candidate_link_id = r.record_id
+                        AND a.status = ANY(:articles))))
+       OR (r.record_type = 'article' AND EXISTS (
+          SELECT 1 FROM articles a
+           WHERE a.id = r.record_id AND a.status = ANY(:articles))))
+""")
+
+_OWN = text("""
+    SELECT count(*) FROM pipeline_rework r
+      JOIN articles a
+        ON (r.record_type = 'article' AND a.id = r.record_id)
+        OR (r.record_type = 'candidate_link'
+            AND a.candidate_link_id = r.record_id)
+     WHERE r.done_at IS NULL AND a.status = ANY(:own)
+""")
+
+_FETCHING = text("""
+    SELECT EXISTS (SELECT 1 FROM articles
+                    WHERE extracted_at > now() - make_interval(mins => :mins))
+""")
+
+_SPENT = text("""
+    SELECT coalesce(sum(cost_usd), 0)
+      FROM article_enrichment WHERE enriched_at >= :since
+""")
+
+
+def keep_going(session, stage: str) -> tuple[bool, str]:
+    """Whether another pass can find work, and why."""
+    links, articles, own = statuses(stage)
+    owed = session.execute(_OWED, {"links": links, "articles": articles}).scalar() or 0
+    if owed == 0:
+        return False, "nothing feeding this stage is owed"
+    fetching = bool(session.execute(_FETCHING, {"mins": IDLE_MINUTES}).scalar())
+    mine = session.execute(_OWN, {"own": own}).scalar() or 0
+    if not fetching and mine == 0:
+        return False, f"{owed} owed upstream, but nothing fetched in {IDLE_MINUTES} min"
+    return True, f"{owed} owed, {mine} at this stage, fetching={fetching}"
+
+
+def remaining_budget(session, ceiling: Decimal, since: datetime) -> Decimal:
+    spent = Decimal(str(session.execute(_SPENT, {"since": since}).scalar() or 0))
+    return ceiling - spent
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", required=True, choices=["classify", "enrich"])
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("no stage command given")
+
+    from src.models.database import DatabaseManager
+
+    started = datetime.now(timezone.utc)
+    raw = os.getenv(CEILING_ENV)
+    ceiling = Decimal(raw) if (args.stage == "enrich" and raw) else None
+    passes, failures = 0, 0
+    db = DatabaseManager()
+    while True:
+        env = dict(os.environ)
+        if ceiling is not None:
+            with db.get_session() as s:
+                left = remaining_budget(s, ceiling, started)
+            if left <= 0:
+                logger.info("%s: the run's $%s ceiling is spent", args.stage, ceiling)
+                break
+            env[CEILING_ENV] = str(left)
+        passes += 1
+        rc = subprocess.call(command, env=env)
+        failures += rc != 0
+        with db.get_session() as s:
+            go, why = keep_going(s, args.stage)
+        logger.info("%s pass %d (exit %d): %s", args.stage, passes, rc, why)
+        if not go:
+            break
+        time.sleep(POLL_INTERVAL)
+    # A stage that failed on every pass is a failed step, as it was before.
+    return 1 if passes and failures == passes else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

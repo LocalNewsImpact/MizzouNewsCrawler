@@ -502,7 +502,16 @@ spec:
     container:
       image: us-central1-docker.pkg.dev/mizzou-news-crawler/mizzou-crawler/processor:${PROCESSOR_TAG}
       imagePullPolicy: IfNotPresent
+      # POLLED, as the processor polls (src/pipeline/follow.py): the stage runs
+      # every minute while extraction is still producing articles, so one
+      # re-fetched in this run is classified in this run.
       command:
+        - python
+        - -m
+        - src.pipeline.follow
+        - --stage
+        - classify
+        - --
         - python
         - -m
         - src.cli.cli_modular
@@ -542,7 +551,15 @@ spec:
     container:
       image: us-central1-docker.pkg.dev/mizzou-news-crawler/mizzou-crawler/enrichment:${ENRICHMENT_TAG}
       imagePullPolicy: IfNotPresent
+      # POLLED, as classify is (src/pipeline/follow.py), with the ceiling held
+      # for the whole run: each pass is given what remains of it.
       command:
+        - python
+        - -m
+        - src.pipeline.follow
+        - --stage
+        - enrich
+        - --
         - python
         - -m
         - src.cli.cli_modular
