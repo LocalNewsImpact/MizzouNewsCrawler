@@ -115,6 +115,14 @@ captured it.
 
 ## Sequence
 
+**PR 1 was reverted on 2026-12-06.** The work queue already limits how often a
+site is asked (3 stories per hand-out, a 60-second cooldown before the site is
+handed out again, the batch sleep, back-off after a block). A 90-180 s pause
+between the stories of one hand-out, on a worker that fetches one site at a
+time, stalled it: the logged-in housekeeping pass fell to about 25 stories an
+hour. Politeness stays at the queue. `INTER_REQUEST_MIN/MAX` are read and not
+applied, as before PR 1.
+
 One PR each, in this order. Each leaves production working if the next is
 never merged.
 

@@ -39,8 +39,6 @@ def extractor(monkeypatch):
     monkeypatch.setattr(ContentExtractor, "_authenticated_domains", {"example.com"})
     monkeypatch.setattr(ContentExtractor, "_auth_failed_domains", set())
     monkeypatch.setattr(ContentExtractor, "_auth_attempts", {"example.com": 2})
-    e.waited = []
-    e._wait_for_publisher = lambda target: e.waited.append(target) or 0.0
 
     class _Wait:
         def __init__(self, driver, seconds):
@@ -77,11 +75,6 @@ class TestSigningInAgain:
         driver = _Driver()
         assert extractor._sign_in_again_and_return_to(driver, "www.example.com", STORY)
         assert driver.gets == [STORY]
-
-    def test_going_back_waits_its_turn_like_any_request(self, extractor):
-        _signs_in(extractor, ok=True)
-        extractor._sign_in_again_and_return_to(_Driver(), "www.example.com", STORY)
-        assert extractor.waited == [STORY]
 
     def test_a_host_that_had_spent_its_attempts_gets_exactly_one_more(self, extractor):
         seen = _signs_in(extractor, ok=True)

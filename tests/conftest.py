@@ -888,22 +888,3 @@ def pytest_collection_modifyitems(config, items):
             existing = {m.name for m in item.iter_markers()}
             if not ({"postgres", "integration"} & existing):
                 item.add_marker(pytest.mark.local_scripts)
-
-
-@pytest.fixture(autouse=True)
-def no_real_pacing_between_requests(monkeypatch):
-    """A test never really waits out a publisher's gap.
-
-    `publisher_request.wait` is called before every request the crawler makes
-    to a publisher, and the gap is seconds to minutes by design. A test that
-    drives two fetches to one host would otherwise sleep that long for real.
-    The wait is still computed and still recorded; only the sleeping is stood
-    down, and the clock starts empty so one test's requests are not another
-    test's "last request". A test of the pause itself passes its own clock.
-    """
-    from src.crawler import publisher_request
-
-    publisher_request.forget()
-    monkeypatch.setattr(publisher_request, "_sleep", lambda seconds: None)
-    yield
-    publisher_request.forget()

@@ -94,10 +94,8 @@ def test_domain_session_rotation_assigns_new_session(extractor, monkeypatch):
     assert third is not first
     assert extractor.domain_user_agents["example.com"] != initial_ua
     assert extractor.domain_proxies["example.com"] == "https://sticky.proxy.local:7000"
-    # Handing out a session is not a request, so it waits for nothing. The
-    # pause is taken before each request (`_wait_for_publisher`); it used to
-    # be taken here, where the fingerprint branch skipped it altogether.
-    assert time_stub.sleeps == []
+    # rotation should have at least one recorded delay attempt
+    assert time_stub.sleeps
 
 
 def test_generate_referer_covers_all_strategies(extractor, monkeypatch):
@@ -124,23 +122,21 @@ def test_apply_rate_limit_uses_sensitivity_config(extractor, monkeypatch):
             "inter_request_max": 1.0,
         }
     )
-    from src.crawler import publisher_request
-
-    # The run states no gap; the publisher's own entry sets it.
-    monkeypatch.setenv("INTER_REQUEST_MIN", "0")
-    monkeypatch.setenv("INTER_REQUEST_MAX", "0")
-    publisher_request._last_request["example.com"] = 998.5
+    extractor.domain_request_times["example.com"] = 998.5
 
     time_stub = TimeStub(start=999.0, step=1.0)
     monkeypatch.setattr(crawler_module.time, "time", time_stub.time)
-    monkeypatch.setattr(publisher_request, "_sleep", time_stub.sleep)
+    monkeypatch.setattr(crawler_module.time, "sleep", time_stub.sleep)
     monkeypatch.setattr(crawler_module.random, "uniform", lambda a, _b: a)
 
     extractor._apply_rate_limit("example.com")
 
     assert time_stub.sleeps == [1.0 - (999.0 - 998.5)]
-    # The one clock every route shares now holds this request.
-    assert publisher_request._last_request["example.com"] >= 999.0
+    # The TimeStub increments on every call to time()
+    # The exact final value depends on how many times time() is called internally,
+    # which can vary between environments. What matters is that it's been updated
+    # to a time >= the last request time (998.5) + sleep duration (0.5)
+    assert extractor.domain_request_times["example.com"] >= 999.0
 
 
 def test_handle_rate_limit_error_honors_retry_after(extractor, monkeypatch):
