@@ -77,6 +77,20 @@ def should_hold(status: str) -> bool:
 CONFIRMED = "accept"
 
 
+#: Claims only the content gate raises. A person's answer to one of these is
+#: an answer to the gate, whichever queue page recorded it.
+#:
+#: 2026-12-06. The console records a decision under the stage of the queue it
+#: was made in. A held `not_news_gate` row is shown in the EXTRACTION review
+#: queue, so a restore is recorded as `not_news_gate:extraction`, and this
+#: function, reading only `stage == "enrichment"`, did not see it. The story
+#: went back to enrichment, the gate refused it on the same finding, and it
+#: was held again: "Regularly scheduled audits begin for Miller County" was
+#: restored on 2026-09-14 and was held on not_news_gate again on 2026-12-06.
+#: Seven more restored that day would have looped the same night.
+GATE_ONLY_CLAIMS = frozenset({"not_news_gate"})
+
+
 def answered_claims(metadata: dict | None) -> frozenset[str]:
     """Claims from this stage a person has OVERRULED.
 
@@ -84,19 +98,22 @@ def answered_claims(metadata: dict | None) -> frozenset[str]:
     again. Two things are deliberately not here:
 
     - Another stage's answers. An extraction-stage decision about
-      `not_article` is a different question and does not bind the gate.
+      `not_article` is a different question and does not bind the gate. A
+      claim only the gate raises (`GATE_ONLY_CLAIMS`) is the exception: it
+      can only be about the gate, whichever queue recorded the answer.
     - A confirmation. `accept` says the gate was right; the record went to
       its exclusion and does not come back. If it ever did, the gate should
       be free to find the same thing again.
     """
     found = set()
     for record in _contract.decisions(metadata).values():
+        claim = record.get("claim")
         if (
-            record.get("stage") == STAGE
-            and record.get("claim")
+            claim
+            and (record.get("stage") == STAGE or claim in GATE_ONLY_CLAIMS)
             and record.get("decision") != CONFIRMED
         ):
-            found.add(record["claim"])
+            found.add(claim)
     return frozenset(found)
 
 
