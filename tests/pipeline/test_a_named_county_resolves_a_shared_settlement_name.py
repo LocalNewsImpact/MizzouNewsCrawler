@@ -81,6 +81,10 @@ class TestTheCountyTheStoryNames:
             is None
         )
 
+    def test_no_session_is_no_answer(self):
+        """The ladder run as a pure function (story_point(None, ...))."""
+        assert settlement_county(None, _story("x"), "Mexico", "KY") is None
+
 
 class TestTheQuery:
     def test_it_asks_for_unincorporated_settlements_by_normalised_name(self):

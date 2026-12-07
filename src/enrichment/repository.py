@@ -950,7 +950,9 @@ def settlement_county(
     """
     from src.pipeline.statewide_gazetteer import settlement_counties
 
-    if not name or not state:
+    # No session is the ladder run as a pure function (tests, a dry check):
+    # the settlements are in the database, so there is no answer to give.
+    if session is None or not name or not state:
         return None
     counties = settlement_counties(session, name, state)
     if len(counties) > 1:
