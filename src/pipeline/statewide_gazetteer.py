@@ -313,6 +313,79 @@ _REBUILD_INDEX = text("""
 """)
 
 
+#: The category OSM settlements load under (`place=village/hamlet/locality`,
+#: scripts/populate_gazetteer.py CATEGORY_FILTER_MAP).
+SETTLEMENT_CATEGORY = "settlements"
+
+# AN UNINCORPORATED SETTLEMENT IS INDEXED BY ITS COUNTY (user, 2026-12-07).
+#
+# `_REBUILD_INDEX` keeps only names with a feature in an incorporated place,
+# so a community that is in none -- Greenview, a Camden County village at the
+# Lake of the Ozarks -- never reached the index, and a story set there could
+# confirm nothing. A name whose features are ALL outside any place, at least
+# one of them a settlement, is indexed here by the counties those features sit
+# in: one county, and the name stands for it ("Camden County"); two or more,
+# and it stands for none. Missouri has a second Greenview, a Pulaski County
+# hamlet, so Greenview alone confirms nothing -- and a story that names the
+# county is confirmed by the county's own name, which needs no rule here.
+#
+# A name that also has a feature in a place is left to `_REBUILD_INDEX`, which
+# already counts the unplaced ones against it.
+_SETTLEMENT_NAMES = text("""
+    SELECT name_norm,
+           array_remove(array_agg(DISTINCT county_geoid), NULL) AS counties,
+           bool_or(county_geoid IS NULL) AS unplaced_anywhere
+      FROM gazetteer_features
+     WHERE state = :state
+     GROUP BY name_norm
+    HAVING count(place_geoid) = 0
+       AND bool_or(category = :settlements)
+""")
+
+_INSERT_SETTLEMENT = text("""
+    INSERT INTO gazetteer_name_places
+      (state, name_norm, place_count, place_geoid, place_name, updated_at)
+    VALUES (:state, :name_norm, :place_count, NULL, :place_name, :now)
+    ON CONFLICT (state, name_norm) DO NOTHING
+""")
+
+
+def _county_name(geoid: str) -> str | None:
+    """`29029` -> "Camden County": the form a county claim is compared in."""
+    from src.enrichment.fips import name_for
+
+    full = name_for(geoid)
+    return full.rsplit(",", 1)[0].strip() if full else None
+
+
+def index_settlements(session: Session, code: str, now: datetime) -> dict[str, int]:
+    """Add the names only unincorporated settlements carry, by county."""
+    rows = session.execute(
+        _SETTLEMENT_NAMES, {"state": code, "settlements": SETTLEMENT_CATEGORY}
+    )
+    batch, by_county = [], 0
+    for name_norm, counties, unplaced_anywhere in rows:
+        counties = sorted(c for c in (counties or []) if c)
+        # A feature with no county is one more somewhere, as an unplaced
+        # feature is one more in `_REBUILD_INDEX`.
+        count = len(counties) + (1 if unplaced_anywhere else 0)
+        name = _county_name(counties[0]) if count == 1 and counties else None
+        by_county += name is not None
+        batch.append(
+            {
+                "state": code,
+                "name_norm": name_norm,
+                # No county known is no answer: recorded as more than one.
+                "place_count": 1 if name else max(count, 2),
+                "place_name": name,
+                "now": now,
+            }
+        )
+    for i in range(0, len(batch), BATCH):
+        session.execute(_INSERT_SETTLEMENT, batch[i : i + BATCH])
+    return {"settlement_names": len(batch), "settlement_names_by_county": by_county}
+
+
 def rebuild_name_index(session: Session, state: str) -> dict[str, int]:
     """Recount how many places each name occurs in, for §3.1.
 
@@ -326,7 +399,10 @@ def rebuild_name_index(session: Session, state: str) -> dict[str, int]:
     session.execute(
         text("DELETE FROM gazetteer_name_places WHERE state = :s"), {"s": code}
     )
-    session.execute(_REBUILD_INDEX, {"state": code, "now": datetime.now(timezone.utc)})
+    now = datetime.now(timezone.utc)
+    session.execute(_REBUILD_INDEX, {"state": code, "now": now})
+    settled = index_settlements(session, code, now)
+    logger.info("%s: settlement names indexed %s", code, settled)
     dropped = _drop_unmatchable(session, code)
     session.commit()
     row = session.execute(

@@ -309,6 +309,16 @@ CATEGORY_FILTER_MAP = {
         "emergency=phone",
         "amenity=shelter",
     ],
+    # Named communities, incorporated or not (user, 2026-12-07). A town that is
+    # a Census place was already known by its place name; an unincorporated one
+    # -- Greenview, a Camden County village at the Lake of the Ozarks -- was in
+    # no list at all, so a story set there located nothing. Not suburb or
+    # neighbourhood: those name parts of a city, not a community of their own.
+    "settlements": [
+        "place=village",
+        "place=hamlet",
+        "place=locality",
+    ],
 }
 
 
