@@ -118,28 +118,22 @@ def _housekeeping_inputs() -> dict:
     return {p["name"]: p.get("value") for p in template["inputs"]["parameters"]}
 
 
-def _batches(step_name: str) -> str:
-    got = {p["name"]: p["value"] for p in _step(step_name)["arguments"]["parameters"]}
-    return got["batches"]
+def _params(step_name: str) -> dict:
+    return {p["name"]: p["value"] for p in _step(step_name)["arguments"]["parameters"]}
 
 
-def test_the_logged_in_pass_has_its_own_batch_count():
-    """8 batches was 40 minutes and 14 stories of a 3-hour window
-    (news-housekeeping-1796580000, 2026-12-06)."""
-    assert _batches("extract") == "{{inputs.parameters.extract-batches}}"
-    assert (
-        _batches("extract-credentialed")
-        == "{{inputs.parameters.extract-credentialed-batches}}"
-    )
+def test_neither_pass_has_a_batch_count():
+    """The work queue paces and ends the pass. A count sized for the pause
+    #771 removed stopped the logged-in pass after 20 minutes on 2026-12-07
+    with 485 stories owed."""
+    assert "extract-batches" not in _housekeeping_inputs()
+    assert "extract-credentialed-batches" not in _housekeeping_inputs()
+    for step_name in ("extract", "extract-credentialed"):
+        assert "batches" not in _params(step_name), step_name
 
 
-def test_the_logged_in_pass_fits_inside_the_runs_deadline():
-    """Measured: 5 minutes a batch. With about 25 minutes of other steps the
-    run must end before the cron's deadline, or classify and enrich are cut
-    off and the re-fetched stories wait for the next run."""
-    inputs = _housekeeping_inputs()
-    batches = int(inputs["extract-credentialed-batches"])
-    cron = yaml.safe_load((ARGO / "housekeeping-cronworkflow.yaml").read_text())
-    deadline = cron["spec"]["workflowSpec"]["activeDeadlineSeconds"]
-    assert batches > int(inputs["extract-batches"])
-    assert batches * 5 * 60 + 25 * 60 <= deadline - 15 * 60
+def test_the_extract_command_is_not_given_a_ceiling():
+    template = _template("housekeeping-workflow.yaml", "extraction-step")
+    command = " ".join(template["container"]["args"])
+    assert "--rework" in command
+    assert "--batches" not in command
