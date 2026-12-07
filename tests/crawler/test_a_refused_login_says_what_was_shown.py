@@ -1,11 +1,8 @@
-"""A browser request to a publisher waits its turn, and a refusal says what it saw.
+"""A refusal says what it saw.
 
 2026-12-06, housekeeping run `news-housekeeping-8mk2f`, eighteen stories on four
 publishers we hold subscriptions to:
 
-- The logged-in pass was configured for 90-180 s between requests. Three
-  Richmond Daily News stories were fetched 4-5 s apart: `INTER_REQUEST_MIN/MAX`
-  were read into the extractor and used by nothing on the browser path.
 - Two logins failed with "username/email field not found" and the log held
   nothing about the page that was shown.
 - Three fetches logged "AUTHENTICATED SESSION GOT NO STORY ... 645 chars"
@@ -25,30 +22,34 @@ from src.crawler import ContentExtractor, authenticated_login
 from src.crawler.browser_status import document_status
 
 
-class TestWhereThePauseIsTaken:
-    """The rule and the clock are `publisher_request` (tested there). These pin
-    where the browser path of a story fetch reaches it."""
+class TestThereIsNoPerRequestPause:
+    """Removed 2026-12-06. The work queue is what keeps a site from being
+    asked too often: at most 3 stories per site per hand-out, a 60-second
+    cooldown before the site is handed out again, the batch sleep, and
+    back-off after a block. A 90-180 s pause between the stories of one
+    hand-out, added the same day, stalled a worker that fetches one site at
+    a time: the logged-in housekeeping pass fell to about 25 stories an hour.
+    """
 
-    def test_a_story_waits_before_the_navigation(self):
-        source = inspect.getsource(ContentExtractor._extract_with_selenium)
-        pause = source.index("self._wait_for_publisher(url)")
-        navigate = source.index("self._navigate_with_human_behavior(driver, url)")
-        assert pause < navigate
+    def test_neither_the_pause_nor_its_module_exists(self):
+        import importlib.util
 
-    def test_each_login_attempt_waits_too(self):
-        source = inspect.getsource(ContentExtractor._ensure_authenticated)
-        loop = source.index("while attempts < ContentExtractor._MAX_AUTH_ATTEMPTS")
-        pause = source.index("self._wait_for_publisher(host)", loop)
-        assert loop < pause < source.index("perform_login(", loop)
+        assert not hasattr(ContentExtractor, "_wait_for_publisher")
+        assert not hasattr(ContentExtractor, "_pace_browser_request")
+        assert importlib.util.find_spec("src.crawler.publisher_request") is None
 
-    def test_the_browser_pause_is_the_shared_one(self):
-        source = inspect.getsource(ContentExtractor._pace_browser_request)
-        assert "self._wait_for_publisher(host_or_url)" in source
-
-    def test_a_new_browser_does_not_reset_the_clock(self):
-        """The publisher saw the last request whichever browser sent it."""
-        source = inspect.getsource(ContentExtractor.close_persistent_driver)
-        assert "publisher_request" not in source
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "_extract_with_selenium",
+            "_ensure_authenticated",
+            "_sign_in_again_and_return_to",
+        ],
+    )
+    def test_no_browser_route_sleeps_between_stories(self, method):
+        source = inspect.getsource(getattr(ContentExtractor, method))
+        assert "_wait_for_publisher" not in source
+        assert "time.sleep(" not in source
 
 
 class _Page:
