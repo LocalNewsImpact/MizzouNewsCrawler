@@ -142,6 +142,30 @@ class TestAnAdFrameIsNotWhereThePageWent:
             "https://www.richmond-dailynews.com/404",
         )
 
+    def test_chromes_own_new_tab_page_is_not_the_page(self):
+        """2026-12-07, News Tribune: a fresh driver's log began with the new-tab
+        page's frame, and the story's 500 was reported as a 200 there."""
+        ntp = "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded="
+        story = "https://www.newstribune.com/news/2026/mar/20/mirror-images/"
+        entries = [
+            _doc(ntp, frame="NTP-BAR"),
+            _doc(story.rstrip("/"), 301, frame="MAIN"),
+            _doc(story, 500, frame="MAIN"),
+        ]
+        assert document_status(entries) == (500, story)
+
+    def test_a_log_with_only_the_new_tab_page_says_nothing(self):
+        ntp = "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded="
+        assert document_status([_doc(ntp, frame="NTP-BAR")]) == (None, None)
+
+    def test_the_pdf_viewer_is_still_where_a_pdf_went(self):
+        viewer = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html"
+        entries = [
+            _doc("https://www.ptleader.com/dynamicpage/pdf/222596", frame="MAIN"),
+            _doc(viewer, frame="MAIN"),
+        ]
+        assert document_status(entries) == (200, viewer)
+
     def test_events_without_a_frame_behave_as_before(self):
         entries = [_doc("https://a.example/1"), _doc("https://a.example/2", 404)]
         assert document_status(entries) == (404, "https://a.example/2")
