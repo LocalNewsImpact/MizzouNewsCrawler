@@ -98,3 +98,30 @@ def interstitial_error(html: str | None, current_url: str | None = None) -> str 
         # error, which is a real article about an outage.
         return None
     return found.group(1)
+
+
+#: Cloudflare's own interstitial: the page Cloudflare serves INSTEAD of the
+#: site while it decides whether the browser is a bot. Its title, and the
+#: challenge script it loads. Both, so that a site which merely mentions
+#: Cloudflare, or carries a reCAPTCHA in its comment form, does not match.
+CLOUDFLARE_TITLE = "<title>just a moment...</title>"
+CLOUDFLARE_CHALLENGE_SCRIPTS = (
+    "/cdn-cgi/challenge-platform/",
+    "challenges.cloudflare.com/turnstile",
+)
+
+
+def is_cloudflare_challenge(html: str | None) -> bool:
+    """Whether the browser is showing Cloudflare's bot check, not the site.
+
+    2026-12-07, St. Louis Business Journal: signed in, every article page was
+    Cloudflare's "Performing security verification" (Turnstile), and the
+    crawler -- which stops the page load at <body>, before that page writes
+    any text -- read it as an empty story and blamed the proxy.
+    """
+    if not isinstance(html, str) or not html:
+        return False
+    lowered = html.lower()
+    return CLOUDFLARE_TITLE in lowered and any(
+        marker in lowered for marker in CLOUDFLARE_CHALLENGE_SCRIPTS
+    )

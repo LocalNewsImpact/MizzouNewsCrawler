@@ -2408,13 +2408,25 @@ def _process_batch(
                             url,
                             title[:100],
                         )
-                        # Mark as failed and skip this URL
+                        # Mark as failed and skip this URL -- unless it is a
+                        # re-fetch. A rewound link moved to `proxy_blocked` is a
+                        # re-fetch nobody will make again: on 2026-12-07 seven
+                        # St. Louis Business Journal stubs ended there on
+                        # Cloudflare's "Just a moment..." page. It stays owed,
+                        # gets its try back, and the site backs off.
                         try:
-                            safe_session_execute(
-                                session,
-                                CANDIDATE_STATUS_UPDATE_SQL,
-                                {"status": "proxy_blocked", "id": str(url_id)},
-                            )
+                            if status == REFETCH:
+                                from src.pipeline.refetch import refund_attempt
+
+                                refund_attempt(session, [str(url_id)])
+                                extractor._handle_captcha_backoff(domain)
+                                skipped_domains.add(domain)
+                            else:
+                                safe_session_execute(
+                                    session,
+                                    CANDIDATE_STATUS_UPDATE_SQL,
+                                    {"status": "proxy_blocked", "id": str(url_id)},
+                                )
                             session.commit()
                         except Exception:
                             logger.exception("Failed to mark URL as proxy_blocked")
@@ -3459,8 +3471,12 @@ def _process_batch(
                 else:
                     # `is True`: test doubles answer any attribute with a truthy
                     # mock, which would refund or settle a link nothing refused.
+                    # A Cloudflare bot check is not a try at the page either:
+                    # the site's page was never served (2026-12-07, St. Louis
+                    # Business Journal). The site backs off instead.
                     if status == REFETCH and (
                         getattr(extractor, "refused_without_session", False) is True
+                        or getattr(extractor, "challenged", False) is True
                     ):
                         from src.pipeline.refetch import refund_attempt
 
@@ -3600,6 +3616,21 @@ def _process_batch(
                 except Exception:
                     logger.exception("Failed to handle proxy challenge for %s", url)
                     session.rollback()
+
+                # A Cloudflare bot check served instead of the page is not a try
+                # at it: a re-fetch gets the try back, as a declined login does.
+                if (
+                    status == REFETCH
+                    and getattr(extractor, "challenged", False) is True
+                ):
+                    from src.pipeline.refetch import refund_attempt
+
+                    try:
+                        refund_attempt(session, [str(url_id)])
+                        session.commit()
+                    except Exception:
+                        logger.exception("Failed to refund the try for %s", url)
+                        session.rollback()
 
                 # Track as domain failure to skip remaining URLs from this domain
                 domain_failures[domain] = domain_failures.get(domain, 0) + 1
