@@ -18,8 +18,10 @@ from sqlalchemy.orm import Session
 
 from src.enrichment import hold
 from src.enrichment.fips import (
+    GeoidResult,
     county_geoid,
     county_of_place,
+    name_for,
     place_geoid,
     resolve_geoid,
     state_geoid,
@@ -933,6 +935,48 @@ def story_state(
     return home if home in leaders else leaders[0]
 
 
+def settlement_county(
+    session: Session, article: ArticleInput, name: str | None, state: str | None
+) -> GeoidResult | None:
+    """The county of an unincorporated settlement the story names.
+
+    Greenview is no Census place, so a story set there resolved to nothing:
+    `place_geoid` has no row for it. Missouri has two (a Camden County
+    village, a Pulaski County hamlet). One county is the answer; two or
+    more, and the answer is the one county the story itself names -- in
+    its reporting, by the same test as every other claim (user,
+    2026-12-07: "resolve Greenview when the county is named"). None
+    named, or more than one, is no answer.
+    """
+    from src.pipeline.statewide_gazetteer import settlement_counties
+
+    # No session is the ladder run as a pure function (tests, a dry check):
+    # the settlements are in the database, so there is no answer to give.
+    if session is None or not name or not state:
+        return None
+    counties = settlement_counties(session, name, state)
+    if len(counties) > 1:
+        counties = [
+            c
+            for c in counties
+            if grounded(
+                _county_label(c),
+                content=article.content,
+                title=article.title,
+                publication_city=article.publication_city,
+            )
+        ]
+    if len(counties) != 1:
+        return None
+    return county_geoid(_county_label(counties[0]) or "", state)
+
+
+def _county_label(geoid: str) -> str | None:
+    """`29029` -> "Camden County"."""
+    full = name_for(geoid)
+    return full.rsplit(",", 1)[0].strip() if full else None
+
+
 def institution_places(session: Session, article_id: str) -> list[str]:
     """Cities of the institutions this article names."""
     return [row[0] for row in session.execute(_INSTITUTION_CITIES, {"id": article_id})]
@@ -997,7 +1041,9 @@ def story_point(
                 v_city = (venue.get("city") or "").strip()
                 v_county = (venue.get("county") or "").strip()
                 if v_city and v_state and _says(article, v_city, named_places):
-                    hit = place_geoid(v_city, v_state)
+                    hit = place_geoid(v_city, v_state) or settlement_county(
+                        session, article, v_city, v_state
+                    )
                     if hit is not None and hit.level != "state":
                         point = (v_city, "single_venue")
                         geoid = hit
@@ -1031,6 +1077,8 @@ def story_point(
                 hit = place_geoid(central["city"], c_state) if c_state else None
                 if hit is None and c_state:
                     hit = county_geoid(central["city"], c_state)
+                if hit is None and c_state:
+                    hit = settlement_county(session, article, central["city"], c_state)
                 if hit is not None and hit.level != "state":
                     point = (central["city"], "focus_model")
                     geoid = hit
@@ -1148,6 +1196,8 @@ def write_story_geoids(
             ):
                 continue
             g = place_geoid(city, loc_state) if (city and loc_state) else None
+            if g is None and city and loc_state:
+                g = settlement_county(session, article, city, loc_state)
             if g is None and components.get("county") and loc_state:
                 g = county_geoid(components["county"], loc_state)
             mention_geoids.append((g.geoid if g else None, g.level if g else None))
@@ -1423,7 +1473,9 @@ def persist_outcome(
             # place row still carries the name and the mention text.
             row_geoid = None
             if city and row_state:
-                row_geoid = place_geoid(city, row_state)
+                row_geoid = place_geoid(city, row_state) or settlement_county(
+                    session, article, city, row_state
+                )
             if row_geoid is None and components.get("county") and row_state:
                 row_geoid = county_geoid(components["county"], row_state)
             if row_geoid is None and row_state and not city:
