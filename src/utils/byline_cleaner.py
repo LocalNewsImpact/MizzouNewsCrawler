@@ -1016,6 +1016,9 @@ class BylineCleaner:
         # Dynamic publication filter cache
         self._publication_cache: set[Any] | None = None
         self._publication_cache_timestamp: float | None = None
+        # Broadcasters named by call letters (`KBIA`), loaded with the names
+        # above: see `_is_call_letters`.
+        self._call_letters_cache: set[str] = set()
 
         # Organization filter cache
         self._organization_cache: set[Any] | None = None
@@ -2603,6 +2606,13 @@ class BylineCleaner:
         if self._is_publication_name(name):
             return ""  # Filter out publication names
 
+        # A broadcaster's call letters are an outlet, not an author: as a part
+        # of their own (`Jana Rose Schleis, KBIA`) or on the end of the name
+        # (`Jacob Richey KOMU`, `Jana Rose Schleis via KBIA`).
+        if self._is_call_letters(name):
+            return ""
+        name = self._drop_trailing_call_letters(name)
+
         # Check if this name is a continuous URL string
         if self._is_url_fragment(name):
             return ""  # Filter out actual URL strings
@@ -2984,6 +2994,7 @@ class BylineCleaner:
 
         # Fetch fresh data from database
         publication_names = set()
+        call_letters: set[str] = set()
 
         try:
             db = DatabaseManager()
@@ -3005,6 +3016,8 @@ class BylineCleaner:
                 if canonical_name:
                     # Add full name
                     publication_names.add(canonical_name.lower().strip())
+                    if self.CALL_LETTERS.match(canonical_name.strip()):
+                        call_letters.add(canonical_name.strip().lower())
 
                     # Add individual words for partial matching
                     words = canonical_name.lower().split()
@@ -3039,6 +3052,7 @@ class BylineCleaner:
         # Cache the results
         self._publication_cache = publication_names
         self._publication_cache_timestamp = current_time
+        self._call_letters_cache = call_letters
 
         logger.info(f"Loaded {len(publication_names)} publication names")
         return publication_names
@@ -3139,6 +3153,43 @@ class BylineCleaner:
             len(organization_names),
         )
         return organization_names
+
+    #: A source named by its call letters: K or W and two to four more
+    #: capitals, as `sources.canonical_name` holds it (KBIA, KOMU, KQTV, KOAM).
+    CALL_LETTERS = re.compile(r"^[KW][A-Z]{2,4}$")
+
+    def get_call_letters(self) -> set[str]:
+        """The sources named by call letters, lower-cased."""
+        self.get_publication_names()
+        return self._call_letters_cache
+
+    def _is_call_letters(self, text: str) -> bool:
+        """`KBIA` (or `Kbia`, as a stored byline title-cases it) is a source.
+
+        `_is_publication_name` never filters one word, so that a surname like
+        Prince survives -- and call letters are one word. On 2026-12-08, 46
+        stories carried a station as a second author: "Jana Rose Schleis,
+        Kbia" on the Columbia Missourian and Boone County Journal copies of
+        KBIA's reporting, "Payton Williams, Koam", "Jacob Richey Komu". The
+        test is the SOURCE's name, written in call letters in `sources`, not
+        the byline's case: a byline is often title-cased by the time it is
+        stored, and a surname is never a source's call letters.
+        """
+        word = (text or "").strip().strip(".,;|").lower()
+        return bool(word) and word in self.get_call_letters()
+
+    def _drop_trailing_call_letters(self, name: str) -> str:
+        """`Jacob Richey KOMU` -> `Jacob Richey`; `... via KBIA` too.
+
+        Only with two or more words left, so a name is never emptied here.
+        """
+        words = name.split()
+        if len(words) >= 3 and self._is_call_letters(words[-1]):
+            words = words[:-1]
+            if len(words) >= 3 and words[-1].lower() == "via":
+                words = words[:-1]
+            return " ".join(words)
+        return name
 
     def _is_publication_name(self, text: str) -> bool:
         """
