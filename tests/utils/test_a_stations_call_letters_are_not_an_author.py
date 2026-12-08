@@ -16,14 +16,14 @@ import pytest
 
 from src.utils.byline_cleaner import BylineCleaner
 
-PUBLICATIONS = {"kbia", "komu", "kqtv", "koam", "columbia missourian", "prince"}
+PUBLICATIONS = {"kbia", "komu", "kqtv", "koam", "kcur", "columbia missourian", "prince"}
 
 
 @pytest.fixture(scope="module")
 def cleaner():
     c = BylineCleaner(enable_telemetry=False)
     c._publication_cache = set(PUBLICATIONS)
-    c._call_letters_cache = {"kbia", "komu", "kqtv", "koam"}
+    c._call_letters_cache = {"kbia", "komu", "kqtv", "koam", "kcur"}
     c._publication_cache_timestamp = time.time() + 10**9
     c._organization_cache = set()
     c._organization_cache_timestamp = time.time() + 10**9
@@ -82,6 +82,9 @@ def test_other_names_are_not_call_letters(name):
         ("Jana Rose Schleis Via Kbia", "Jana Rose Schleis"),
         ("Jacob Richey Komu", "Jacob Richey"),
         ("Kbia", ""),
+        # the separator goes with the call letters (first production dry run)
+        ("Najifa Farhat / Kbia", "Najifa Farhat"),
+        ("Steve Kraske - Kcur, Elizabeth Ruiz - Kcur", "Steve Kraske, Elizabeth Ruiz"),
         # only the call letters change: the rest is left as stored
         ("TaMya Bracy Kqtv", "TaMya Bracy"),
         ("Jana Rose Schleis, Caspar Dowdy", None),
