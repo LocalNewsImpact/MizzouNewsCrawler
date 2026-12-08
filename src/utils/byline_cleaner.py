@@ -3186,10 +3186,16 @@ class BylineCleaner:
         words = name.split()
         if len(words) >= 3 and self._is_call_letters(words[-1]):
             words = words[:-1]
-            if len(words) >= 3 and words[-1].lower() == "via":
+            # and what joined it to the name: `Najifa Farhat / Kbia`, `Steve
+            # Kraske - Kcur` left "Najifa Farhat /" and "Steve Kraske -"
+            # behind in the first dry run of the stored-byline repair
+            while len(words) >= 3 and words[-1].lower() in self._CALL_LETTERS_JOINS:
                 words = words[:-1]
             return " ".join(words)
         return name
+
+    #: What stands between a name and the call letters after it.
+    _CALL_LETTERS_JOINS = frozenset({"via", "/", "|", "-", "\u2013", "\u2014", "for"})
 
     def _is_publication_name(self, text: str) -> bool:
         """
