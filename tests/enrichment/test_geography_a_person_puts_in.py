@@ -40,12 +40,52 @@ class _Session:
     def execute(self, statement, params=None):
         self.statements.append(str(statement))
         self.params.append(params)
-        if len(self.statements) == 1:
+        if "FROM article_places_manual m" in str(
+            statement
+        ) and "SELECT m.article_id" in str(statement):
             return _Result(self.rows)
         return _Result(rowcount=self.rowcount)
 
     def commit(self):
         self.committed = True
+
+
+def _select(session):
+    return next(x for x in session.statements if "SELECT m.article_id" in x)
+
+
+def _select_params(session):
+    return next(
+        p
+        for x, p in zip(session.statements, session.params, strict=True)
+        if "SELECT m.article_id" in x
+    )
+
+
+def _insert_params(session):
+    return next(
+        p
+        for x, p in zip(session.statements, session.params, strict=True)
+        if "INSERT" in x
+    )
+
+
+def test_a_place_taken_back_is_removed_before_any_is_written():
+    """A reverted manual place (Grandview on a Greenview story, 2026-12-07)
+    left its human row primary; removed first, the place set in its stead
+    can be primary."""
+    session = _Session(rows=[_Row("a1", "29029", "county", True, False)])
+    apply_manual_geography(session)
+    first_delete = next(i for i, x in enumerate(session.statements) if "DELETE" in x)
+    first_insert = next(i for i, x in enumerate(session.statements) if "INSERT" in x)
+    assert first_delete < first_insert
+
+
+def test_a_dry_run_removes_nothing():
+    session = _Session(rows=[_Row("a1", "29029", "county", True, False)])
+    result = apply_manual_geography(session, dry_run=True)
+    assert not any("DELETE" in x for x in session.statements)
+    assert result["removed"] == 0
 
 
 def test_it_writes_one_row_per_contribution():
@@ -56,7 +96,7 @@ def test_it_writes_one_row_per_contribution():
         ]
     )
     result = apply_manual_geography(session)
-    assert result == {"contributions": 2, "articles": 1, "written": 2}
+    assert result == {"contributions": 2, "articles": 1, "written": 2, "removed": 1}
     assert session.committed
 
 
@@ -66,12 +106,16 @@ def test_every_row_is_marked_human():
     can."""
     session = _Session(rows=[_Row("a1", "2943238", "place", True, False)])
     apply_manual_geography(session)
-    insert = session.statements[1]
+    insert = next(x for x in session.statements if "INSERT" in x)
     assert "'human'" in insert
     # Additive: it runs outside enrichment and must not clear the set
     # `persist_outcome` wrote.
     assert "ON CONFLICT DO NOTHING" in insert
     assert "DELETE" not in insert.upper()
+    # The one removal is of human rows whose manual row is gone, never
+    # what enrichment wrote.
+    delete = next(x for x in session.statements if "DELETE" in x)
+    assert "g.source = 'human'" in delete and "NOT EXISTS" in delete
 
 
 def test_a_human_centre_is_primary_only_where_nothing_else_claims_to_be():
@@ -79,17 +123,17 @@ def test_a_human_centre_is_primary_only_where_nothing_else_claims_to_be():
     disagreement worth keeping."""
     session = _Session(rows=[_Row("a1", "2943238", "place", True, True)])
     apply_manual_geography(session)
-    assert session.params[1]["p"] is False
+    assert _insert_params(session)["p"] is False
 
     session = _Session(rows=[_Row("a1", "2943238", "place", True, False)])
     apply_manual_geography(session)
-    assert session.params[1]["p"] is True
+    assert _insert_params(session)["p"] is True
 
 
 def test_a_mention_is_never_primary():
     session = _Session(rows=[_Row("a1", "2943238", "place", False, False)])
     apply_manual_geography(session)
-    assert session.params[1]["p"] is False
+    assert _insert_params(session)["p"] is False
 
 
 def test_a_dry_run_writes_nothing_and_commits_nothing():
@@ -106,33 +150,34 @@ def test_the_filters_narrow_the_selection():
     is what can be applied."""
     session = _Session()
     apply_manual_geography(session, dataset="Mizzou-Missouri-State")
-    assert "d.slug = :dataset" in session.statements[0]
-    assert session.params[0]["dataset"] == "Mizzou-Missouri-State"
+    assert "d.slug = :dataset" in _select(session)
+    assert _select_params(session)["dataset"] == "Mizzou-Missouri-State"
 
     session = _Session()
     apply_manual_geography(session, since="2026-03-01")
-    assert "a.publish_date >= :since" in session.statements[0]
-    assert session.params[0]["since"] == "2026-03-01"
+    assert "a.publish_date >= :since" in _select(session)
+    assert _select_params(session)["since"] == "2026-03-01"
 
     session = _Session()
     apply_manual_geography(session)
-    assert ":dataset" not in session.statements[0]
-    assert ":since" not in session.statements[0]
+    assert ":dataset" not in _select(session)
+    assert ":since" not in _select(session)
 
 
 def test_a_contribution_without_a_code_is_not_selected():
     """A row whose name never resolved has nothing to write."""
     session = _Session()
     apply_manual_geography(session)
-    assert "m.geoid IS NOT NULL" in session.statements[0]
+    assert "m.geoid IS NOT NULL" in _select(session)
 
 
 def test_nothing_to_apply_is_not_an_error():
-    session = _Session(rows=[])
+    session = _Session(rows=[], rowcount=0)
     assert apply_manual_geography(session) == {
         "contributions": 0,
         "articles": 0,
         "written": 0,
+        "removed": 0,
     }
 
 

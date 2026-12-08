@@ -439,7 +439,8 @@ def handle_enrichment_command(args) -> int:
                 print(
                     f"contributions: {result['contributions']}  "
                     f"articles: {result['articles']}  "
-                    f"written: {result['written']}"
+                    f"written: {result['written']}  "
+                    f"removed: {result['removed']}"
                     + ("  (dry run)" if args.dry_run else "")
                 )
                 return 0
