@@ -19,6 +19,14 @@ article fetched for IDLE_MINUTES) and nothing is at this stage's own statuses.
 The second covers links the queue cannot serve: their rows stay open, and a
 stage waiting for them would hold the run to its deadline.
 
+A STAGE THAT TAKES NOTHING STOPS (2026-12-07). Records at the stage's own
+statuses are not all records it will take: the 3:00 pm run's enrich step polled
+for over two hours on three it rejects every pass (two with their three
+attempts spent, one a reviewer called an obituary) -- "supplied: 3 candidates:
+0", 60 times -- and held the 6:00 pm run and a Biz Journal run behind it. With
+extraction quiet, a pass after which nothing feeding the stage and nothing at
+it has changed found nothing it can take, and the stage ends.
+
 ENRICHMENT SPENDS MONEY. Its ceiling (ENRICHMENT_SPEND_CEILING_USD) is the
 run's, not each pass's: every pass is given what remains of it, counted from
 `article_enrichment.cost_usd` since the stage started, and the stage stops when
@@ -97,8 +105,13 @@ _SPENT = text("""
 """)
 
 
-def keep_going(session, stage: str) -> tuple[bool, str]:
-    """Whether another pass can find work, and why."""
+def keep_going(session, stage: str, seen: dict | None = None) -> tuple[bool, str]:
+    """Whether another pass can find work, and why.
+
+    `seen` carries the counts after the previous pass (main() passes one dict
+    for the whole stage); unchanged counts with extraction quiet mean the pass
+    took nothing.
+    """
     links, articles, own = statuses(stage)
     owed = session.execute(_OWED, {"links": links, "articles": articles}).scalar() or 0
     if owed == 0:
@@ -107,6 +120,14 @@ def keep_going(session, stage: str) -> tuple[bool, str]:
     mine = session.execute(_OWN, {"own": own}).scalar() or 0
     if not fetching and mine == 0:
         return False, f"{owed} owed upstream, but nothing fetched in {IDLE_MINUTES} min"
+    if seen is not None:
+        before = seen.get("counts")
+        seen["counts"] = (owed, mine)
+        if not fetching and before == (owed, mine):
+            return False, (
+                f"{mine} at this stage and {owed} owed, unchanged by a pass, "
+                f"and nothing fetched in {IDLE_MINUTES} min: nothing it can take"
+            )
     return True, f"{owed} owed, {mine} at this stage, fetching={fetching}"
 
 
@@ -131,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     raw = os.getenv(CEILING_ENV)
     ceiling = Decimal(raw) if (args.stage == "enrich" and raw) else None
     passes, failures = 0, 0
+    seen: dict = {}
     db = DatabaseManager()
     while True:
         env = dict(os.environ)
@@ -145,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         rc = subprocess.call(command, env=env)
         failures += rc != 0
         with db.get_session() as s:
-            go, why = keep_going(s, args.stage)
+            go, why = keep_going(s, args.stage, seen)
         logger.info("%s pass %d (exit %d): %s", args.stage, passes, rc, why)
         if not go:
             break
