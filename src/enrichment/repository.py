@@ -423,6 +423,16 @@ def apply_manual_geography(session, dataset=None, since=None, dry_run=False) -> 
     re-enrichment rebuilds the same rows from the same source table
     rather than fighting with these.
     """
+    # A PLACE TAKEN BACK LEAVES THE MAP (user, 2026-12-07). Datadesk can now
+    # revert a manual place (a misclick set Grandview on a Greenview story);
+    # its `human` row here, copied in by an earlier run, stayed -- primary,
+    # and in BigQuery the next morning. A human row is a copy of a row in
+    # `article_places_manual`; one whose source row is gone is removed,
+    # first, so a place set in its stead can be the primary.
+    removed = 0
+    if not dry_run:
+        removed = session.execute(_ORPHANED_HUMAN_GEOIDS).rowcount or 0
+
     where, params = ["m.geoid IS NOT NULL"], {}
     if dataset:
         where.append("d.slug = :dataset")
@@ -477,7 +487,18 @@ def apply_manual_geography(session, dataset=None, since=None, dry_run=False) -> 
         "contributions": len(rows),
         "articles": len({r.article_id for r in rows}),
         "written": written,
+        "removed": removed,
     }
+
+
+_ORPHANED_HUMAN_GEOIDS = text("""
+    DELETE FROM article_geoids g
+     WHERE g.source = 'human'
+       AND NOT EXISTS (
+           SELECT 1 FROM article_places_manual m
+            WHERE m.article_id = g.article_id AND m.geoid = g.geoid
+       )
+""")
 
 
 def articles_owed_enrichment(session) -> list[str]:
