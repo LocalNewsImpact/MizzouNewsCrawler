@@ -22,6 +22,8 @@ import os
 import pytest
 from sqlalchemy import create_engine, text
 
+from src.cli.commands.byline_call_letters_repair import FIND_SQL as CALL_FIND_SQL
+from src.cli.commands.byline_call_letters_repair import REPAIR_SQL as CALL_REPAIR_SQL
 from src.cli.commands.byline_surname_repair import FIND_SQL, REPAIR_SQL
 from src.cli.commands.link_status_repair import COUNT_SQL
 from src.cli.commands.link_status_repair import REPAIR_SQL as LINK_REPAIR_SQL
@@ -49,6 +51,21 @@ STATEMENTS = [
             "rewind": "cleaned",
             "id": "no-such-article",
             "note": '{"was": "Jeffrey", "rebuilt": "Jeffrey Fox"}',
+        },
+    ),
+    (
+        "call letters find",
+        CALL_FIND_SQL,
+        {"pattern": r"(^|[\s,])(kbia|komu)\s*(,|$)"},
+    ),
+    (
+        "call letters repair",
+        CALL_REPAIR_SQL,
+        {
+            "author": "Jana Rose Schleis",
+            "id": "no-such-article",
+            "was": "Jana Rose Schleis, Kbia",
+            "note": '{"was": "Jana Rose Schleis, Kbia", "now": "Jana Rose Schleis"}',
         },
     ),
     (
