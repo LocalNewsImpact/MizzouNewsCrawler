@@ -96,7 +96,7 @@ class TestAFinishedArticleDoesNotWaitForASlowOneAheadOfIt:
         written, session_factory = harness
         fast_was_written = threading.Event()
 
-        def enrich(art, profile, model=None, max_attempts=None):
+        def enrich(art, profile, model=None, attempts=0, max_attempts=None):
             if art.id == "slow":
                 # Returns only once the fast article has been PERSISTED.
                 # Ordered persistence cannot get there, so this waits out
@@ -128,7 +128,9 @@ class TestAFinishedArticleDoesNotWaitForASlowOneAheadOfIt:
         written, session_factory = harness
         monkeypatch.setattr(
             "src.enrichment.orchestrator.enrich_article",
-            lambda art, profile, model=None, max_attempts=None: outcome(art.id),
+            lambda art, profile, model=None, attempts=0, max_attempts=None: outcome(
+                art.id
+            ),
         )
         ids = [f"a{n}" for n in range(25)]
         summary = _run(session_factory, [article(i) for i in ids])
@@ -146,7 +148,9 @@ class TestTheCeilingStillHalts:
         monkeypatch.setattr(cli, "_ceiling", lambda: Decimal("0.03"))
         monkeypatch.setattr(
             "src.enrichment.orchestrator.enrich_article",
-            lambda art, profile, model=None, max_attempts=None: outcome(art.id, "0.01"),
+            lambda art, profile, model=None, attempts=0, max_attempts=None: outcome(
+                art.id, "0.01"
+            ),
         )
         summary = _run(
             session_factory, [article(f"a{n}") for n in range(20)], concurrency=2
@@ -161,7 +165,9 @@ class TestTheCeilingStillHalts:
         written, session_factory = harness
         monkeypatch.setattr(
             "src.enrichment.orchestrator.enrich_article",
-            lambda art, profile, model=None, max_attempts=None: outcome(art.id, "1.00"),
+            lambda art, profile, model=None, attempts=0, max_attempts=None: outcome(
+                art.id, "1.00"
+            ),
         )
         summary = _run(session_factory, [article(f"a{n}") for n in range(6)])
         assert summary["halted"] is False
@@ -177,7 +183,7 @@ class TestAnErrorDoesNotStrandTheRest:
         visible."""
         written, session_factory = harness
 
-        def enrich(art, profile, model=None, max_attempts=None):
+        def enrich(art, profile, model=None, attempts=0, max_attempts=None):
             if art.id == "boom":
                 raise RuntimeError("provider exploded")
             return outcome(art.id)

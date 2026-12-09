@@ -26,6 +26,7 @@ from src.enrichment.profiles import ConfigurationError, Profile
 class _Article:
     id: str
     dataset_slug: str = "mo"
+    attempts: int = 0
 
 
 @dataclass
@@ -38,6 +39,8 @@ class _Outcome:
 class _Report:
     candidates: list
     rejected: dict = field(default_factory=dict)
+    ended: dict = field(default_factory=dict)
+    exhausted: list = field(default_factory=list)
 
 
 class _Session:
@@ -168,8 +171,10 @@ def seams(monkeypatch):
     monkeypatch.setenv("BACKFIELD_COMMIT", "deadbeef")
     outcomes: dict[str, _Outcome] = {}
     persisted: list[tuple[str, str, dict]] = []
+    attempts_seen: dict[str, int] = {}
 
-    def enrich_article(article, profile, *, model, max_attempts):
+    def enrich_article(article, profile, *, model, attempts=0, max_attempts):
+        attempts_seen[article.id] = attempts
         return outcomes[article.id]
 
     def persist_outcome(session, article, outcome, **kwargs):

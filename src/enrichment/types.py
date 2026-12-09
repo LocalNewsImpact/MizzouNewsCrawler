@@ -29,6 +29,14 @@ class ArticleInput:
     #: for. Everything the model reads is `content`, the processed `text`.
     #: None where no capture was loaded; the pre-check then reads `content`.
     capture: str | None = None
+    #: How many enrichment attempts this article has already used
+    #: (`articles.enrichment_attempts`). The orchestrator ends a story at
+    #: `enrichment_skipped` / `failed_max_attempts` on the attempt that
+    #: reaches the limit -- but only if it is told how many came before.
+    #: Without it every attempt looked like the first, the limit never
+    #: fired, and a story that failed three times sat at `labeled` for good,
+    #: refused by every later run as "attempts exhausted".
+    attempts: int = 0
 
 
 @dataclass(frozen=True)

@@ -232,8 +232,16 @@ def _process(
     halted = False
 
     def classify(article):
+        # `attempts` is what lets the orchestrator end a story on the attempt
+        # that reaches the limit (`failed_max_attempts`). Left at its default
+        # of 0, every attempt was the first, and a story that failed three
+        # times stayed `labeled`, refused as "attempts exhausted" for good.
         return article, enrich_article(
-            article, profile, model=model, max_attempts=_max_attempts()
+            article,
+            profile,
+            model=model,
+            attempts=article.attempts,
+            max_attempts=_max_attempts(),
         )
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -285,6 +293,46 @@ def _process(
             for future in pending:
                 future.cancel()
     return {"counts": counts, "spent": str(spent), "halted": halted}
+
+
+def _end_refusals(session, report, model) -> None:
+    """Write the end of every final refusal in a backfill report.
+
+    `ended` stories take the status their reason means. `exhausted` stories
+    end as the orchestrator ends the attempt that reaches the limit --
+    `enrichment_skipped` / `failed_max_attempts` through `persist_outcome`,
+    with no model call -- so a story that ran out of attempts looks the
+    same whether it ran out in this run or an earlier one.
+    """
+    from src.enrichment import repository
+    from src.enrichment.types import EnrichmentOutcome
+
+    if report.ended:
+        moved = repository.end_refused(session, report.ended)
+        print(f"ended: {moved} refused stor{'y' if moved == 1 else 'ies'}")
+        for article_id, (status, _reason) in sorted(report.ended.items()):
+            print(f"  {article_id} -> {status}")
+    profiles: dict = {}
+    for article in report.exhausted:
+        if article.dataset_slug not in profiles:
+            profiles[article.dataset_slug] = repository.dataset_profile(
+                session, article.dataset_slug
+            )
+        repository.persist_outcome(
+            session,
+            article,
+            EnrichmentOutcome(
+                article_id=article.id,
+                status="enrichment_skipped",
+                skip_reason="failed_max_attempts",
+                steps_applied=[],
+            ),
+            profile=profiles[article.dataset_slug],
+            model=model,
+            backfield_commit=_backfield_commit(),
+            prompt_versions=_prompt_versions(),
+        )
+        print(f"  {article.id} -> enrichment_skipped (failed_max_attempts)")
 
 
 def _rescope(db, session, args, model) -> int:
@@ -524,7 +572,19 @@ def handle_enrichment_command(args) -> int:
                 )
                 for article_id, reason in sorted(report.rejected.items()):
                     print(f"  skip {article_id}: {reason}")
+                # A FINAL REFUSAL ENDS THE RECORD.
+                #
+                # Left at `labeled`, a refused story kept its rework row
+                # open, so every housekeeping run took it, refused it and
+                # started again. These reasons do not change between runs,
+                # so the story moves to the status the reason means.
+                if not args.dry_run:
+                    _end_refusals(session, report, model)
                 candidates = report.candidates
+                if not candidates and getattr(args, "rework", False) is True:
+                    with db.get_session() as settling:
+                        settled = repository.settle_enrichment_rework(settling)
+                    print(f"rework: {settled} rows settled")
                 if candidates:
                     profile = repository.dataset_profile(
                         session, candidates[0].dataset_slug

@@ -10,7 +10,7 @@ else.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import bindparam, text
@@ -77,7 +77,8 @@ def withheld_kinds() -> list[str]:
 
 _CANDIDATE_SQL = text(
     """
-    SELECT a.id, a.title, a.text, a.raw, a.metadata, d.slug AS dataset_slug, s.city AS publication_city,
+    SELECT a.id, a.title, a.text, a.raw, a.metadata, a.enrichment_attempts,
+           d.slug AS dataset_slug, s.city AS publication_city,
            coalesce(nullif(s.metadata::json->>'state',''), d.metadata::json->>'default_state') AS publication_state
     FROM articles a
     JOIN candidate_links cl ON cl.id = a.candidate_link_id
@@ -126,7 +127,8 @@ _CANDIDATE_SQL = text(
 # reprocess reaches back past it.
 _REPROCESS_SQL = text(
     """
-    SELECT a.id, a.title, a.text, a.raw, a.metadata, d.slug AS dataset_slug, s.city AS publication_city,
+    SELECT a.id, a.title, a.text, a.raw, a.metadata, a.enrichment_attempts,
+           d.slug AS dataset_slug, s.city AS publication_city,
            coalesce(nullif(s.metadata::json->>'state',''), d.metadata::json->>'default_state') AS publication_state
     FROM articles a
     JOIN candidate_links cl ON cl.id = a.candidate_link_id
@@ -152,10 +154,32 @@ _REPROCESS_SQL = text(
 
 @dataclass(frozen=True)
 class ListReport:
-    """Backfill accounting (§5.1): every supplied id is accounted for."""
+    """Backfill accounting (§5.1): every supplied id is accounted for.
+
+    `rejected` names every id that is not enriched now, with its reason.
+    Some of those reasons are final -- nothing a later run does will change
+    them -- and those ids also appear in one of the two lists below, so the
+    caller can END the record instead of leaving it at `labeled`:
+
+    - `ended`: id -> (status, reason) to write. A refusal that left the
+      story at `labeled` kept its rework row open (`settle` keeps a row
+      while the record sits in a status a stage reads), so every
+      housekeeping run took it, refused it and started again, and the
+      owed-work gate never reached zero. Four March columns did exactly
+      that on 2026-12-08 until they were moved by hand.
+    - `exhausted`: articles that used every attempt. They end exactly as
+      the orchestrator ends the attempt that reaches the limit,
+      `enrichment_skipped` / `failed_max_attempts`, written through the
+      same `persist_outcome`, so the record looks the same either way.
+
+    A refusal that is not final (a wire check still running) is in
+    `rejected` only, and the record stays owed.
+    """
 
     candidates: list[ArticleInput]
     rejected: dict[str, str]  # id -> reason
+    ended: dict[str, tuple[str, str]] = field(default_factory=dict)
+    exhausted: list[ArticleInput] = field(default_factory=list)
 
 
 def dataset_profile(session: Session, dataset_slug: str) -> Profile:
@@ -185,6 +209,7 @@ def _rows_to_articles(rows) -> list[ArticleInput]:
             publication_state=getattr(r, "publication_state", None),
             answered=hold.answered_claims(_as_dict(getattr(r, "metadata", None))),
             capture=getattr(r, "raw", None),
+            attempts=int(getattr(r, "enrichment_attempts", 0) or 0),
         )
         for r in rows
     ]
@@ -257,7 +282,8 @@ def select_by_ids(session: Session, ids: list[str], max_attempts: int) -> ListRe
                    a.enrichment_attempts,
                    d.slug AS dataset_slug, s.city AS publication_city,
            coalesce(nullif(s.metadata::json->>'state',''), d.metadata::json->>'default_state') AS publication_state,
-                   cl.meta->'review_verdict'->>'kind' AS reviewed_kind
+                   cl.meta->'review_verdict'->>'kind' AS reviewed_kind,
+                   cl.meta->'review_verdict'->>'decided_at' AS reviewed_at
             FROM articles a
             LEFT JOIN candidate_links cl ON cl.id = a.candidate_link_id
             LEFT JOIN dataset_sources ds ON ds.source_id = cl.source_id
@@ -270,6 +296,27 @@ def select_by_ids(session: Session, ids: list[str], max_attempts: int) -> ListRe
     by_id = {r.id: r for r in found}
 
     candidates = []
+    ended: dict[str, tuple[str, str]] = {}
+    exhausted: list[ArticleInput] = []
+
+    def article_input(row) -> ArticleInput:
+        return ArticleInput(
+            row.id,
+            row.title or "",
+            strip_premium_notice(row.text) or "",
+            row.dataset_slug,
+            row.publication_city,
+            getattr(row, "publication_state", None),
+            # This is the `--ids-file` path, which is the path
+            # housekeeping runs and the ONLY path a released record
+            # comes back through. Omit this and the gate never sees
+            # the answer: the record is held, released by a
+            # reviewer, and held again by the next run.
+            answered=hold.answered_claims(_as_dict(getattr(row, "metadata", None))),
+            capture=row.raw,
+            attempts=int(row.enrichment_attempts or 0),
+        )
+
     for article_id in ids:
         row = by_id.get(article_id)
         if row is None:
@@ -277,7 +324,11 @@ def select_by_ids(session: Session, ids: list[str], max_attempts: int) -> ListRe
         elif row.status != "labeled":
             rejected[article_id] = f"status is {row.status!r}, not 'labeled'"
         elif row.wire_check_status not in ("complete", "local"):
+            # Not final: the wire check is still the processor's to finish.
             rejected[article_id] = f"wire_check_status is {row.wire_check_status!r}"
+        elif row.enrichment_attempts >= max_attempts and row.dataset_slug is not None:
+            rejected[article_id] = f"attempts exhausted ({row.enrichment_attempts})"
+            exhausted.append(article_input(row))
         elif row.enrichment_attempts >= max_attempts:
             rejected[article_id] = f"attempts exhausted ({row.enrichment_attempts})"
         elif row.dataset_slug is None:
@@ -300,7 +351,15 @@ def select_by_ids(session: Session, ids: list[str], max_attempts: int) -> ListRe
             # Rejected by name here, where the reason is visible and costs
             # nothing, instead of being paid for and misread.
             rejected[article_id] = "no text to enrich (is the body only in `raw`?)"
-        elif row.reviewed_kind in withheld_kinds():
+            # Final for this stage: nothing the model is asked changes an
+            # empty body. `no_story_text` is the status extraction already
+            # writes for "the page held no story", and it takes the record
+            # out of the owed set; a reviewer who knows the page has a story
+            # sends it back with "Fetch again".
+            ended[article_id] = (NO_TEXT, rejected[article_id])
+        elif row.reviewed_kind in withheld_kinds() and not _decided_since(
+            getattr(row, "metadata", None), row.reviewed_at
+        ):
             # The backfill path takes an explicit id list, so this is the
             # one place a person can hand enrichment an article directly.
             # A reviewer has already said this kind is not enriched, and an
@@ -308,27 +367,94 @@ def select_by_ids(session: Session, ids: list[str], max_attempts: int) -> ListRe
             rejected[article_id] = (
                 f"a reviewer called this {row.reviewed_kind}, which is never enriched"
             )
-        else:
-            candidates.append(
-                ArticleInput(
-                    row.id,
-                    row.title or "",
-                    strip_premium_notice(row.text) or "",
-                    row.dataset_slug,
-                    row.publication_city,
-                    getattr(row, "publication_state", None),
-                    # This is the `--ids-file` path, which is the path
-                    # housekeeping runs and the ONLY path a released record
-                    # comes back through. Omit this and the gate never sees
-                    # the answer: the record is held, released by a
-                    # reviewer, and held again by the next run.
-                    answered=hold.answered_claims(
-                        _as_dict(getattr(row, "metadata", None))
-                    ),
-                    capture=row.raw,
-                )
+            # The reviewer's ruling is the latest human word on this story,
+            # so the story takes the status the ruling means -- the same
+            # status the console's nightly reconcile writes for it (a column
+            # is kept as an opinion). Waiting for that run left the story at
+            # `labeled` with its rework row open, refused on every run in
+            # between, and indefinitely where the reconcile reset the link
+            # and skipped the story (2026-12-08, seven columns).
+            ended[article_id] = (
+                withheld_status(row.reviewed_kind),
+                rejected[article_id],
             )
-    return ListReport(candidates=candidates, rejected=rejected)
+        else:
+            # Enriched -- including a story with a withheld ruling that a
+            # person answered LATER (a Restore in the extraction queue says
+            # "this is a story, put it back"): the latest human decision
+            # stands, as the reconcile's own `_answered_later` rule has it.
+            candidates.append(article_input(row))
+    return ListReport(
+        candidates=candidates, rejected=rejected, ended=ended, exhausted=exhausted
+    )
+
+
+#: Where a story with an empty body ends: extraction's own status for "the
+#: page held no story".
+NO_TEXT = "no_story_text"
+
+
+def withheld_status(kind: str) -> str:
+    """The article status a reviewer's withheld kind means, from the contract.
+
+    An unenriched kind lands in its own status (`column` in `opinion`, the
+    one difference); an unfetched kind in its link status (`other` is not a
+    story at all, so `not_article`). The same mapping the console's
+    reconcile applies.
+    """
+    from lnic_contracts import discovery_verdict as verdict
+
+    if kind in verdict.UNFETCHED_TYPES:
+        return verdict.UNFETCHED_STATUS.get(kind, kind)
+    return verdict.UNENRICHED_STATUS.get(kind, kind)
+
+
+def _decided_since(metadata, verdict_at) -> bool:
+    """Whether a person decided about this story after the discovery ruling.
+
+    Each decision the console records on the story carries its time
+    (`metadata.review_decided[*].at`, `lnic_contracts.review_note`); the
+    ruling carries `decided_at`. Both are ISO-8601 UTC strings, so they
+    compare as written. No time on the ruling means it cannot be shown to
+    be older, and the ruling stands.
+    """
+    if not verdict_at:
+        return False
+    decided = _as_dict(metadata).get("review_decided") or {}
+    return any(
+        isinstance(entry, dict) and str(entry.get("at") or "") > str(verdict_at)
+        for entry in decided.values()
+    )
+
+
+def end_refused(session: Session, ended: dict[str, tuple[str, str]]) -> int:
+    """Write the status each final refusal means, and say why on the row.
+
+    Only a story still at `labeled` is moved: anything else changed since it
+    was read, and is not this run's to overwrite. The reason is kept on the
+    article (`metadata.enrichment_refused`) with the status it left, so the
+    move can be read back and undone. Commits.
+    """
+    moved = 0
+    when = datetime.now(timezone.utc).isoformat()
+    for article_id, (status, reason) in ended.items():
+        note = json.dumps(
+            {"from": "labeled", "to": status, "reason": reason, "at": when}
+        )
+        result = session.execute(
+            text(
+                "UPDATE articles SET status = :status, metadata = CAST("
+                "COALESCE(CAST(metadata AS jsonb), '{}'::jsonb) "
+                "|| jsonb_build_object('enrichment_refused', CAST(:note AS jsonb)) "
+                "AS json) WHERE id = :id AND status = 'labeled'"
+            ),
+            {"status": status, "note": note, "id": article_id},
+        )
+        # `rowcount` is on the CursorResult an UPDATE returns, not on the
+        # `Result` the session's signature promises (restore_points.py).
+        moved += getattr(result, "rowcount", 0) or 0
+    session.commit()
+    return moved
 
 
 # ---- writes -----------------------------------------------------------------
