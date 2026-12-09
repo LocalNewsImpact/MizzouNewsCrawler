@@ -32,6 +32,36 @@ ARTICLE_UPDATE_SQL = text("""
 """)
 
 
+#: A STORY CLASSIFIED BEFORE IS OWED A NEW CLASSIFICATION (B13).
+#:
+#: Re-cleaning puts a story back at `cleaned` (or `local`), the status the
+#: classify stage reads. The pipeline is suspended, and housekeeping
+#: classifies only what `pipeline_rework` flags, so a story that already
+#: carries labels and has no row sat at `cleaned` for good: 152 on
+#: 2026-12-08, each with an `extracted` link. The old label was made from the
+#: old body, and the classifier already treats a label older than the
+#: extraction as absent; this row is what lets housekeeping reach it.
+#:
+#: Written once: not when the story or its link already holds an open row,
+#: which `rework.articles_in` reads as the same flag.
+RECLASSIFY_SQL = text("""
+    INSERT INTO pipeline_rework (record_type, record_id, stage, reason, requested_by)
+    SELECT 'article', a.id, 'classify',
+           'cleaned again after a classification; the label is of the old body',
+           'cleaning'
+      FROM articles a
+     WHERE a.id = :id
+       AND a.status IN ('cleaned', 'local')
+       AND EXISTS (SELECT 1 FROM article_labels l WHERE l.article_id = a.id)
+       AND NOT EXISTS (
+           SELECT 1 FROM pipeline_rework r
+            WHERE r.done_at IS NULL
+              AND ((r.record_type = 'article' AND r.record_id = a.id)
+                OR (r.record_type = 'candidate_link'
+                    AND r.record_id = a.candidate_link_id)))
+""")
+
+
 #: AN EMPTY CAPTURE HAS NOTHING TO CLEAN, AND WAITING DOES NOT FILL IT.
 #:
 #: Cleaning reads `raw` and skips a row without one, so an article fetched
@@ -218,6 +248,11 @@ def handle_cleaning_command(args) -> int:
                                     "id": article_id,
                                 },
                             )
+
+                            if new_status in {"cleaned", "local"}:
+                                safe_session_execute(
+                                    session, RECLASSIFY_SQL, {"id": article_id}
+                                )
 
                             chars_removed = metadata.get("chars_removed", 0)
                             logger.info(

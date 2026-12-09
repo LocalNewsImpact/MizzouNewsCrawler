@@ -1,9 +1,13 @@
-"""Make a link agree with the article that came from it.
+"""Make a link agree with the story that came from it.
 
-33,289 candidate links say `paused` while their own article is settled:
-20,209 whose article is enriched, labelled or skipped -- finished work,
-in the export -- and 13,080 whose article carries a content verdict of
-its own.
+A link and its story disagreed in four ways on 2026-12-08:
+
+    link `wire`,      story `labeled`        3,607
+    link `article`,   story exists           about 1,100
+    link `paused`,    story finished         about 820
+    link `extracted`, story carries a verdict
+
+and 33,289 `paused` links with a settled story before the first repair.
 
 Nothing is stopped by this. Both extraction selectors require
 `status = 'article'` AND no article row, so a link with an article is
@@ -12,8 +16,20 @@ to everybody reading it: the Blocked page counted 26,918 links as never
 fetched when 8,407 were, and any per-stage tally drawn from
 `candidate_links.status` is wrong by the same amount.
 
-HOW THEY GOT THIS WAY
----------------------
+THE STORY IS THE AUTHORITY
+--------------------------
+Every decision about a record is written on the story: a reviewer's
+restore or `wire` ruling, the content re-check, cleaning's wire verdict.
+The link says how far ITS work got -- the fetch -- and nothing selects a
+fetched link by its status. So the link follows the story and never the
+reverse, and no story is written here: a human decision stays where it was
+made.
+
+Run every night by housekeeping, so a disagreement written by any path
+lasts a day, not until somebody notices.
+
+HOW THE PAUSED ONES GOT THIS WAY
+--------------------------------
 A 403 wall paused a host, not a link: `PAUSE_CANDIDATE_LINKS_SQL` set
 every link on the host to `paused`, including the ones already extracted
 weeks earlier. Since 2026-12-09 a refusal pauses the SOURCE instead
@@ -59,32 +75,71 @@ FINISHED_LINK_STATUS = "extracted"
 #: what the post-extraction content rule does when it writes both.
 VERDICTS = ("wire", "obituary", "opinion", "weather", "not_article", "paywall")
 
-COUNT_SQL = text("""
-    SELECT a.status, count(*)
+#: The link statuses a repair may overwrite: a hold (`paused`), the two
+#: words for "fetched" (`article` with a story is a link the fetch never
+#: moved on), and every verdict. Nothing else -- above all not `refetch`,
+#: which is a rewind in flight whose story is about to be replaced, and not
+#: `duplicate`, `expired` or a failure, which say something the story does
+#: not.
+LINK_STATES = ("paused", "article", FINISHED_LINK_STATUS, *VERDICTS)
+
+#: What each link should say, one row per link whose story says otherwise.
+#:
+#: - Only stories at a status this module maps (`FINISHED` or `VERDICTS`):
+#:   a story at `no_story_text`, `error` or a refusal tells the link nothing.
+#: - A link with two stories that disagree is left alone (`HAVING`).
+#: - A link with an open `pipeline_rework` row is owed work and left alone;
+#:   `rework.settle` closes its row on the status, and moving the status from
+#:   under it would close work nobody did.
+_TARGETS = """
+    SELECT cl.id, cl.status AS was, min(x.target) AS target
       FROM candidate_links cl
       JOIN articles a ON a.candidate_link_id = cl.id
-     WHERE cl.status = 'paused'
-       AND a.status = ANY(:statuses)
-     GROUP BY 1 ORDER BY 2 DESC
-    """)
+      CROSS JOIN LATERAL (
+          SELECT CASE
+                   WHEN a.status = ANY(:finished) THEN :finished_link
+                   WHEN a.status = ANY(:verdicts) THEN a.status
+                 END AS target
+      ) x
+     WHERE cl.status = ANY(:link_states)
+       AND NOT EXISTS (
+           SELECT 1 FROM pipeline_rework r
+            WHERE r.record_type = 'candidate_link'
+              AND r.record_id = cl.id
+              AND r.done_at IS NULL)
+     GROUP BY cl.id, cl.status
+    HAVING count(x.target) = count(*)
+       AND count(DISTINCT x.target) = 1
+"""
+
+COUNT_SQL = text(
+    "SELECT t.was, t.target, count(*) FROM (" + _TARGETS + ") t "
+    "WHERE t.was <> t.target GROUP BY 1, 2 ORDER BY 3 DESC"
+)
 
 #: Bounded and repeatable: the same statement run again finds only what
 #: it has not already repaired, so a run that dies halfway costs nothing.
-#: Batched because this is 33,289 rows on an instance where a two-minute
-#: statement timeout is the default.
-REPAIR_SQL = text("""
-    UPDATE candidate_links
-       SET status = :new_status,
-           error_message = NULL
-     WHERE id IN (
-         SELECT cl.id
-           FROM candidate_links cl
-           JOIN articles a ON a.candidate_link_id = cl.id
-          WHERE cl.status = 'paused'
-            AND a.status = ANY(:statuses)
-          LIMIT :batch
-     )
-    """)
+#: Batched because a first run is tens of thousands of rows on an instance
+#: where a two-minute statement timeout is the default.
+#:
+#: The old reason goes with the old status: it described a hold or a
+#: verdict the story no longer carries.
+REPAIR_SQL = text(
+    "UPDATE candidate_links cl SET status = t.target, error_message = NULL "
+    "FROM (SELECT * FROM (" + _TARGETS + ") s WHERE s.was <> s.target "
+    "LIMIT :batch) t "
+    "WHERE cl.id = t.id AND cl.status = t.was"
+)
+
+
+def _params(**extra):
+    return {
+        "finished": list(FINISHED),
+        "finished_link": FINISHED_LINK_STATUS,
+        "verdicts": list(VERDICTS),
+        "link_states": list(LINK_STATES),
+        **extra,
+    }
 
 
 #: Links the host pause held before anything was fetched: 4,504 on
@@ -131,7 +186,7 @@ def _release_unfetched(session, batch_size, dry_run) -> int:
 def add_link_status_repair_parser(subparsers) -> argparse.ArgumentParser:
     parser = subparsers.add_parser(
         "repair-link-status",
-        help="Set paused links to agree with the article extracted from them",
+        help="Set each link to agree with the story extracted from it",
     )
     parser.add_argument(
         "--batch-size",
@@ -158,28 +213,24 @@ def add_link_status_repair_parser(subparsers) -> argparse.ArgumentParser:
     return parser
 
 
-def _repair(session, statuses, new_status, batch_size, dry_run):
-    """Move one group, a batch at a time, and say how many moved."""
+def repair(session, *, batch_size: int = 2000, dry_run: bool = False):
+    """Move every disagreeing link, a batch at a time.
+
+    Returns (moved, {(was, target): count}). Commits per batch.
+    """
     before = {
-        row[0]: row[1]
-        for row in session.execute(COUNT_SQL, {"statuses": list(statuses)}).fetchall()
+        (row[0], row[1]): row[2]
+        for row in session.execute(COUNT_SQL, _params()).fetchall()
     }
     total = sum(before.values())
-    for status, count in sorted(before.items(), key=lambda kv: -kv[1]):
-        logger.info("  article %s -> link %s: %d", status, new_status, count)
+    for (was, target), count in sorted(before.items(), key=lambda kv: -kv[1]):
+        logger.info("  link %s -> %s: %d", was, target, count)
     if dry_run or not total:
         return total, before
 
     moved = 0
     while moved < total:
-        result = session.execute(
-            REPAIR_SQL,
-            {
-                "statuses": list(statuses),
-                "new_status": new_status,
-                "batch": batch_size,
-            },
-        )
+        result = session.execute(REPAIR_SQL, _params(batch=batch_size))
         if not result.rowcount:
             break
         moved += result.rowcount
@@ -196,20 +247,10 @@ def handle_link_status_repair_command(args) -> int:
     with db.get_session() as session:
         session.execute(text("SET statement_timeout = '900s'"))
 
-        logger.info("Finished articles, link should read %r:", FINISHED_LINK_STATUS)
-        finished, _ = _repair(
-            session, FINISHED, FINISHED_LINK_STATUS, args.batch_size, args.dry_run
+        logger.info("Links whose story says otherwise:")
+        moved, before = repair(
+            session, batch_size=args.batch_size, dry_run=args.dry_run
         )
-
-        # Each verdict moves to its own value, so these run one at a time
-        # rather than as a group.
-        verdicts = 0
-        logger.info("Judged articles, link repeats the verdict:")
-        for verdict in VERDICTS:
-            moved, _ = _repair(
-                session, (verdict,), verdict, args.batch_size, args.dry_run
-            )
-            verdicts += moved
 
         released = 0
         if getattr(args, "release_unfetched", False) is True:
@@ -217,9 +258,9 @@ def handle_link_status_repair_command(args) -> int:
             released = _release_unfetched(session, args.batch_size, args.dry_run)
 
     suffix = " (dry run)" if args.dry_run else ""
-    print(f"finished -> extracted: {finished}{suffix}")
-    print(f"verdict  -> verdict:   {verdicts}{suffix}")
+    for (was, target), count in sorted(before.items(), key=lambda kv: -kv[1]):
+        print(f"{was} -> {target}: {count}{suffix}")
+    print(f"repaired: {moved}{suffix}")
     if getattr(args, "release_unfetched", False) is True:
-        print(f"unfetched -> article:  {released}{suffix}")
-    print(f"total:                 {finished + verdicts + released}{suffix}")
+        print(f"unfetched -> article: {released}{suffix}")
     return 0

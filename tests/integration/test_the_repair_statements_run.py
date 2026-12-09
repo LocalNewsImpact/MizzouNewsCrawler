@@ -31,6 +31,7 @@ from src.cli.commands.link_status_repair import (
 )
 from src.cli.commands.link_status_repair import REPAIR_SQL as LINK_REPAIR_SQL
 from src.cli.commands.link_status_repair import UNFETCHED_COUNT_SQL
+from src.cli.commands.link_status_repair import _params as link_params
 from src.cli.commands.rot47_body_repair import FIND_SQL as ROT47_FIND_SQL
 from src.cli.commands.rot47_body_repair import REPAIR_SQL as ROT47_REPAIR_SQL
 from src.cli.commands.wire_signal_alignment import FIND_SQL as WIRE_FIND_SQL
@@ -87,12 +88,8 @@ STATEMENTS = [
             "excerpt": "decoded",
         },
     ),
-    ("link count", COUNT_SQL, {"statuses": ["enriched"]}),
-    (
-        "link repair",
-        LINK_REPAIR_SQL,
-        {"statuses": ["enriched"], "new_status": "extracted", "batch": 1},
-    ),
+    ("link count", COUNT_SQL, link_params()),
+    ("link repair", LINK_REPAIR_SQL, link_params(batch=1)),
     ("unfetched count", UNFETCHED_COUNT_SQL, {}),
     ("unfetched release", RELEASE_UNFETCHED_SQL, {"batch": 1}),
     ("wire resolve", WIRE_RESOLVE_SQL, {}),

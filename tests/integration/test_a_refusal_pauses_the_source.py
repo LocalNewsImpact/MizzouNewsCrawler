@@ -207,7 +207,7 @@ def test_a_refusal_never_overwrites_a_retirement(db):
 
 
 def test_a_paused_link_with_a_cleaned_story_says_extracted(db):
-    from src.cli.commands.link_status_repair import FINISHED, REPAIR_SQL
+    from src.cli.commands.link_status_repair import repair
 
     with db() as s:
         _link(s, "rp-p1", status="paused")
@@ -219,11 +219,7 @@ def test_a_paused_link_with_a_cleaned_story_says_extracted(db):
             )
         )
         s.commit()
-        s.execute(
-            REPAIR_SQL,
-            {"statuses": list(FINISHED), "new_status": "extracted", "batch": 100000},
-        )
-        s.commit()
+        repair(s)
         assert _status(s, "rp-p1")[0] == "extracted"
 
 

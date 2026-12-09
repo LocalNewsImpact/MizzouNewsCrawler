@@ -76,6 +76,9 @@ def test_the_stages_run_in_pipeline_order(steps):
         # Expires links at `discovered` 30 days after discovery. `expired` is
         # selected by no stage, so it cannot disturb the order below.
         "expire-links",
+        # Sets a fetched link to what its story says. It writes `extracted` or
+        # a verdict, which no stage selects, so it cannot disturb the order.
+        "repair-link-status",
         # Writes a reviewer's byline decisions onto `articles.author`. It
         # touches no status, so it cannot disturb the order below -- and it runs
         # before the refresh so the recomputed queue already carries it.
