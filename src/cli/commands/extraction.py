@@ -3048,16 +3048,47 @@ def _process_batch(
                             f"Article has insufficient content without paywall indicators - skipping "
                             f"({non_boilerplate_len} chars non-boilerplate < {MIN_CONTENT_LENGTH}): {url}"
                         )
-                        session.execute(
-                            text(
-                                "UPDATE candidate_links SET status = :status, error_message = :error WHERE id = :id"
-                            ),
-                            {
-                                "id": str(url_id),
-                                "status": "extracted",
-                                "error": "Insufficient content (no paywall detected)",
-                            },
-                        )
+                        if status == REFETCH:
+                            # A RE-FETCH ENDS WITH AN OUTCOME. Setting the link
+                            # to `extracted` here left the article as it was
+                            # and recorded nothing: the rewind looked finished.
+                            # `give_up` files it under `no_story_text` (an
+                            # article that already holds a used body keeps its
+                            # status), gives the link back and says why.
+                            from src.pipeline.refetch import (
+                                INSUFFICIENT_CONTENT,
+                                give_up,
+                            )
+
+                            session.execute(
+                                text(
+                                    "UPDATE candidate_links SET error_message = :error "
+                                    "WHERE id = :id"
+                                ),
+                                {
+                                    "id": str(url_id),
+                                    "error": "Insufficient content (no paywall detected)",
+                                },
+                            )
+                            give_up(
+                                session, [str(url_id)], outcome=INSUFFICIENT_CONTENT
+                            )
+                        else:
+                            # A FIRST fetch with no story stores no article,
+                            # so the link carries the verdict: `no_story_text`,
+                            # "the page held no story". `extracted` claimed an
+                            # extraction that produced nothing (1,124 links on
+                            # 2026-12-08 said `extracted` with no article).
+                            session.execute(
+                                text(
+                                    "UPDATE candidate_links SET status = :status, error_message = :error WHERE id = :id"
+                                ),
+                                {
+                                    "id": str(url_id),
+                                    "status": "no_story_text",
+                                    "error": "Insufficient content (no paywall detected)",
+                                },
+                            )
                         try:
                             _commit_with_retry(session)
                         except Exception as commit_error:

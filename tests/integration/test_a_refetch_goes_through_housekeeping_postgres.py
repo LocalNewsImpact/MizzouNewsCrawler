@@ -245,10 +245,14 @@ def test_a_rewind_is_flagged_once_and_an_earlier_rewind_can_be_flagged_later():
         source_id, link_id, article_id = _seed(conn, suffix)
     try:
         with engine.connect() as conn:
-            first = refetch.mark(conn, [article_id], by="damon", reason="teaser")
+            # A rewind written WITHOUT a row, as every one was before rows
+            # became the default -- the case `flag_unqueued` repairs.
+            first = refetch.mark(
+                conn, [article_id], by="damon", reason="teaser", rework=False
+            )
         assert first["marked"] == 1 and first["queued_for_rework"] == 0
         with engine.connect() as conn:
-            assert _open_rows(conn, link_id) == 0, "without --rework nothing is flagged"
+            assert _open_rows(conn, link_id) == 0, "with --no-rework nothing is flagged"
             again = refetch.mark(
                 conn, [article_id], by="damon", reason="teaser", rework=True
             )
@@ -403,3 +407,93 @@ def test_a_status_without_a_body_is_not_kept():
         assert status == refetch.NOT_FOUND
     finally:
         _cleanup(engine, source_id, link_id, article_id)
+
+
+# --- a rewind always carries its housekeeping row (2026-12-08) -------------------
+#
+# The pipeline is suspended unless it is reactivated for one dataset and a set
+# time, and housekeeping fetches only flagged links. A rewind written without a
+# row waited at `refetch` for a run that was not coming: 115 March stories did.
+
+
+@needs_postgres
+def test_a_rewind_queues_its_housekeeping_row_by_default():
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        ids = _seed(conn, suffix, status="text_unavailable")
+    try:
+        with engine.connect() as conn:
+            counts = refetch.mark(conn, [ids[2]], by="test", reason="cut-off story")
+        with engine.connect() as conn:
+            assert counts["queued_for_rework"] == 1
+            assert _open_rows(conn, ids[1]) == 1
+    finally:
+        _cleanup(engine, *ids)
+
+
+@needs_postgres
+def test_a_rewind_without_a_row_has_to_be_asked_for():
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        ids = _seed(conn, suffix, status="text_unavailable")
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [ids[2]], by="test", reason="r", rework=False)
+        with engine.connect() as conn:
+            assert _open_rows(conn, ids[1]) == 0
+    finally:
+        _cleanup(engine, *ids)
+
+
+@needs_postgres
+def test_a_rewound_link_with_no_row_is_given_one():
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        ids = _seed(conn, suffix, status="text_unavailable")
+        conn.execute(
+            text("UPDATE candidate_links SET status = 'refetch' WHERE id = :id"),
+            {"id": ids[1]},
+        )
+    try:
+        with engine.connect() as conn:
+            assert refetch.flag_unqueued(conn, by="test", reason="r", dry_run=True) >= 1
+        with engine.connect() as conn:
+            assert _open_rows(conn, ids[1]) == 0, "a dry run writes nothing"
+        with engine.connect() as conn:
+            refetch.flag_unqueued(conn, by="test", reason="backfill")
+        with engine.connect() as conn:
+            assert _open_rows(conn, ids[1]) == 1
+    finally:
+        _cleanup(engine, *ids)
+
+
+@needs_postgres
+def test_too_little_content_on_a_rewind_ends_with_an_outcome():
+    """It used to set the link to `extracted`, leave the article as it was and
+    record nothing, so the rewind looked finished."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        ids = _seed(conn, suffix, status="text_unavailable")
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [ids[2]], by="test", reason="r")
+            refetch.give_up(conn, [ids[1]], outcome=refetch.INSUFFICIENT_CONTENT)
+            conn.commit()
+        with engine.connect() as conn:
+            status, meta = conn.execute(
+                text("SELECT status, metadata FROM articles WHERE id = :id"),
+                {"id": ids[2]},
+            ).one()
+            link = conn.execute(
+                text("SELECT status FROM candidate_links WHERE id = :id"),
+                {"id": ids[1]},
+            ).scalar()
+        assert status == "no_story_text"
+        assert (meta or {}).get("refetch", {}).get("outcome") == "insufficient_content"
+        assert link == "extracted", "the link gets back the status it had"
+    finally:
+        _cleanup(engine, *ids)
