@@ -734,19 +734,18 @@ spec:
         import json
         from sqlalchemy import text
         from src.models.database import DatabaseManager
+        from src.pipeline.rework import links_to_fetch
         with DatabaseManager().get_session() as s:
-            row = s.execute(text(
-                "SELECT count(*) AS owed, count(DISTINCT split_part("
-                "  regexp_replace(cl.url, '^https?://(www\\.)?', ''), '/', 1"
-                ")) AS hosts "
-                "FROM pipeline_rework r "
-                "JOIN candidate_links cl ON cl.id = r.record_id "
-                "WHERE r.record_type = 'candidate_link' AND r.done_at IS NULL "
-                "AND cl.status = 'article' "
-                "AND NOT EXISTS (SELECT 1 FROM articles a "
-                "                WHERE a.candidate_link_id = cl.id)"
-            )).one()
-        owed, hosts = row.owed or 0, row.hosts or 0
+            # The links the queue will serve, first fetches AND rewinds
+            # (src.pipeline.rework.links_to_fetch). Counting only `article`
+            # links left every re-fetch run at one worker.
+            ids = links_to_fetch(s)
+            hosts = s.execute(text(
+                "SELECT count(DISTINCT split_part("
+                "  regexp_replace(url, '^https?://(www\\.)?', ''), '/', 1"
+                ")) FROM candidate_links WHERE id = ANY(:ids)"
+            ), {"ids": ids}).scalar() if ids else 0
+        owed, hosts = len(ids), hosts or 0
         workers = max(1, min(8, -(-owed // 25), max(1, hosts // 3)))
         print(json.dumps([{"id": i + 1} for i in range(workers)]))
       env: *db_env
@@ -903,12 +902,19 @@ spec:
       imagePullPolicy: IfNotPresent
       command: [python]
       source: |
-        from sqlalchemy import text
+        # WORK A STAGE CAN DO, not every open row (src.pipeline.rework.owed_now).
+        # Counting every open row kept the gate above zero for rows no stage
+        # would ever serve -- a paused source, a login nobody stored -- so every
+        # run started its pods, asked the queue three times and ended. Those rows
+        # stay open and are named here, on stderr; stdout is the gate's number.
+        import sys
         from src.models.database import DatabaseManager
+        from src.pipeline.rework import owed_now, unservable
         with DatabaseManager().get_session() as s:
-            n = s.execute(text(
-                "SELECT count(*) FROM pipeline_rework WHERE done_at IS NULL"
-            )).scalar()
+            n = owed_now(s)
+            waiting = unservable(s)
+        for reason, count in sorted(waiting.items()):
+            print(f"waiting, not served: {count} ({reason})", file=sys.stderr)
         print(n)
       env: *db_env
       resources:

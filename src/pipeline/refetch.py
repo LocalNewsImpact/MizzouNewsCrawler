@@ -481,6 +481,12 @@ def refund_attempt(session: Session, link_ids: list[str]) -> None:
         session.execute(
             _REFUND_ATTEMPT, {"refetch": REFETCH, "link_ids": list(link_ids)}
         )
+        # And the housekeeping row's attempt, charged for the same fetch
+        # (`rework.count_attempt`). Refunding only this one abandoned rows
+        # after three refused logins with no page ever requested.
+        from src.pipeline.rework import refund_attempt as refund_rework
+
+        refund_rework(session, list(link_ids))
 
 
 def status_for_outcome(outcome: str) -> str:

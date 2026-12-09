@@ -71,7 +71,7 @@ def test_settling_closes_a_record_that_has_left_every_stage_status():
     session = _session(rowcount=3)
     assert settle(session) == 3
     sql = _sql(session)
-    assert "outcome = s.status" in sql, "the outcome is the status it reached"
+    assert "ELSE s.status END" in sql, "the outcome is the status it reached"
     assert "done_at IS NULL" in sql, "a closed row is never re-closed"
     assert "s.status <> ALL(:articles)" in sql
     assert "s.status <> ALL(:links)" in sql
@@ -171,7 +171,7 @@ def test_classification_settles_by_status_and_queues_nothing():
     session = _session(rowcount=1)
     ArticleClassificationService._settle_rework(session)
     sql = _sql(session)
-    assert "outcome = s.status" in sql
+    assert "ELSE s.status END" in sql
     assert "INSERT INTO pipeline_rework" not in sql, "no stage queues another"
 
 
@@ -268,7 +268,7 @@ def test_enrichment_settles_by_status(session=None):
     session = _session(rowcount=1)
     assert repository.settle_enrichment_rework(session) == 1
     sql = _sql(session)
-    assert "outcome = s.status" in sql
+    assert "ELSE s.status END" in sql
     assert "INSERT INTO pipeline_rework" not in sql, "the chain ends here"
 
 

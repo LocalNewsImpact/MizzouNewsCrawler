@@ -440,9 +440,10 @@ def test_the_worker_count_comes_from_the_rework_backlog(stages):
     would start workers with nothing to do."""
     body = (ROOT / "k8s/argo/housekeeping-workflow.yaml").read_text()
     count = body.split("name: rework-worker-count")[1].split("- name:")[0]
-    assert "FROM pipeline_rework" in count
-    assert "done_at IS NULL" in count
-    assert "cl.status = 'article'" in count, "and ready to fetch, not merely flagged"
+    # The links the queue will serve -- flagged, ready (first fetch OR
+    # rewind) and on a source it offers -- from the one definition of that
+    # set, `rework.links_to_fetch`, not a copy of its SQL here.
+    assert "links_to_fetch" in count, "the servable rework set, not the backlog"
 
 
 def _worker_count():

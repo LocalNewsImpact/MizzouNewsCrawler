@@ -51,8 +51,11 @@ def db():
     with factory() as s:
         s.execute(
             sa.text(
-                "INSERT INTO sources (id, host, host_norm, city) "
-                "VALUES ('src-hk', 'hk.example', 'hk.example', 'Linn') ON CONFLICT DO NOTHING"
+                # `active`, as every real source is (the model's default): the
+                # work queue serves no other, and neither does housekeeping.
+                "INSERT INTO sources (id, host, host_norm, city, status) "
+                "VALUES ('src-hk', 'hk.example', 'hk.example', 'Linn', 'active') "
+                "ON CONFLICT DO NOTHING"
             )
         )
         # Six links at `article`: three the reconciler rewound, three that
@@ -186,7 +189,8 @@ def test_a_record_that_left_every_stage_status_is_closed(db):
     stage: a record is finished with housekeeping when no stage reads its
     status any more. A link still at `article` owes the fetch and keeps its
     row; one that became `paused` or `wire` is closed with that status as
-    its outcome."""
+    its outcome -- marked `not_fetched:` when no article came of it, because
+    a bare `paused` or `extracted` read as finished work."""
     from src.pipeline.rework import settle
 
     with db() as s:
@@ -207,8 +211,8 @@ def test_a_record_that_left_every_stage_status_is_closed(db):
         ).fetchall()
     assert closed == 2
     assert [tuple(r) for r in rows] == [
-        ("hk-link-0", True, "extracted"),
-        ("hk-link-1", True, "paused"),
+        ("hk-link-0", True, "not_fetched: extracted"),
+        ("hk-link-1", True, "not_fetched: paused"),
         ("hk-link-2", False, None),
     ]
 
