@@ -1,4 +1,7 @@
-"""A rewound link is not charged a try for a fetch that never happened.
+"""A refunded try, and what earns one.
+
+Superseded in part on 2026-12-09: a declined login is now a try (see
+`test_a_declined_login_is_a_try`); only a bot check gets its try back.
 
 `spend_attempt` charges a rewound link before its fetch, and three charges
 abandon it as `fetch_failed`. A credentialed fetch with no confirmed
@@ -55,12 +58,13 @@ class TestTheRefusalIsKnown:
         declined = source.index("no confirmed subscriber session")
         assert source.index("self.refused_without_session = True") > declined
 
-    def test_the_extraction_loop_refunds_a_declined_rewound_link(self):
+    def test_a_declined_login_is_a_try(self):
+        """Rule, 2026-12-09: X tries, then the row gives up and a person
+        retries or cancels it in datadesk. A refunded login was retried for
+        ever and never reported (the Kansas City Globe's timed out every run).
+        Only a bot check, which pauses the source, gets its try back."""
         source = " ".join(inspect.getsource(extraction).split())
-        assert (
-            'getattr(extractor, "refused_without_session", False) is True'
-        ) in source
-        assert (
-            "from src.pipeline.refetch import refund_attempt "
-            "refund_attempt(session, [str(url_id)])"
-        ) in source
+        at = source.index("A FAILED LOGIN IS A TRY")
+        block = source[at : at + 1200]
+        assert "refused_without_session" not in block
+        assert 'getattr(extractor, "challenged", False) is True' in block

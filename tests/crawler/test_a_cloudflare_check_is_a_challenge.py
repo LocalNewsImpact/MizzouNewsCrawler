@@ -79,8 +79,7 @@ class TestTheExtractionLoop:
 
     def test_a_challenged_refetch_gets_its_try_back_on_an_empty_result(self):
         assert (
-            'getattr(extractor, "refused_without_session", False) is True '
-            'or getattr(extractor, "challenged", False) is True'
+            'if status == REFETCH and ( getattr(extractor, "challenged", False) is True'
         ) in self.SOURCE
 
     def test_and_on_a_proxy_challenge_error(self):

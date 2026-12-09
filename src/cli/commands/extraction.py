@@ -3552,19 +3552,26 @@ def _process_batch(
                 else:
                     # `is True`: test doubles answer any attribute with a truthy
                     # mock, which would refund or settle a link nothing refused.
-                    # A Cloudflare bot check is not a try at the page either:
-                    # the site's page was never served (2026-12-07, St. Louis
-                    # Business Journal). The site backs off instead.
+                    # A Cloudflare bot check is not a try at the page: the
+                    # site's page was never served (2026-12-07, St. Louis
+                    # Business Journal), and the challenge pauses the source,
+                    # which holds the row where a person sees it.
+                    #
+                    # A FAILED LOGIN IS A TRY (rule, 2026-12-09). It used to be
+                    # refunded too, so a login that never works -- the Kansas
+                    # City Globe's timed out in the browser run after run --
+                    # was retried for ever and never reported. Now it counts:
+                    # three, and the row gives up (`failed_max_attempts`) and
+                    # shows as given up in datadesk's Sent back list, where a
+                    # person retries or cancels it.
                     if status == REFETCH and (
-                        getattr(extractor, "refused_without_session", False) is True
-                        or getattr(extractor, "challenged", False) is True
+                        getattr(extractor, "challenged", False) is True
                     ):
                         from src.pipeline.refetch import refund_attempt
 
                         refund_attempt(session, [str(url_id)])
                     elif getattr(args, "rework", False) is True and (
-                        getattr(extractor, "refused_without_session", False) is True
-                        or getattr(extractor, "challenged", False) is True
+                        getattr(extractor, "challenged", False) is True
                     ):
                         # A FIRST fetch owed by housekeeping was charged an
                         # attempt too (`rework.count_attempt`); the page was
