@@ -135,6 +135,19 @@ spec:
         continueOn:
           failed: true
 
+    # 0b2. Every link says what its story says (`repair-link-status`).
+    #
+    # The story is the authority: a reviewer's restore, the content re-check
+    # and cleaning's wire verdict all write the story, and the link was left
+    # saying `wire`, `article` or `paused` behind it (about 5,500 on
+    # 2026-12-08). Writes link statuses only, never a story, and skips a link
+    # with an open rework row. Before the gate: it owes nothing to rework.
+    # `--release-unfetched` is NOT passed; that is a decision, not upkeep.
+    - - name: repair-link-status
+        template: repair-link-status-step
+        continueOn:
+          failed: true
+
     # 0c. Recompute the byline review queue for every dataset.
     #
     # The signals live in `byline_review` and the person who acts on them works
@@ -917,6 +930,28 @@ spec:
         - -m
         - src.cli.cli_modular
         - expire-links
+      env: *db_env
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+
+  - name: repair-link-status-step
+    metadata:
+      labels:
+        stage: maintenance
+        housekeeping: "true"
+    container:
+      image: us-central1-docker.pkg.dev/mizzou-news-crawler/mizzou-crawler/processor:${PROCESSOR_TAG}
+      imagePullPolicy: IfNotPresent
+      command:
+        - python
+        - -m
+        - src.cli.cli_modular
+        - repair-link-status
       env: *db_env
       resources:
         requests:

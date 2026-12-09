@@ -39,21 +39,44 @@ def test_the_two_groups_do_not_overlap():
     assert not set(repair.FINISHED) & set(repair.VERDICTS)
 
 
-def test_only_paused_links_are_touched():
-    """A link already agreeing with its article is not rewritten, and a
-    link with no article is left alone: that one may really be held."""
+def test_a_rewind_in_flight_is_never_touched():
+    """`refetch` is a link whose story is about to be replaced; its story's
+    status describes the body being thrown away."""
+    assert "refetch" not in repair.LINK_STATES
+    for word in ("duplicate", "expired", "no_story_text"):
+        assert word not in repair.LINK_STATES
+
+
+def test_every_disagreement_in_the_review_is_in_scope():
+    """V1, 2026-12-08: `wire` with a labeled story, `article` with a story,
+    `paused` with a finished story, `extracted` with a verdict."""
+    for word in ("wire", "article", "paused", "extracted"):
+        assert word in repair.LINK_STATES
+
+
+def test_only_links_with_a_story_are_read():
+    """A link with no story may really be held, or owed: that is
+    `--release-unfetched`, asked for by name."""
     for statement in (str(repair.COUNT_SQL), str(repair.REPAIR_SQL)):
-        assert "cl.status = 'paused'" in statement
         assert "JOIN articles a ON a.candidate_link_id = cl.id" in statement
 
 
+def test_owed_work_is_left_alone():
+    """A link with an open rework row is settled by `rework.settle` on its
+    status; moving the status from under it closes work nobody did."""
+    for statement in (str(repair.COUNT_SQL), str(repair.REPAIR_SQL)):
+        assert "pipeline_rework" in statement
+        assert "r.done_at IS NULL" in statement
+
+
 def test_the_repair_is_batched_and_repeatable():
-    """33,289 rows against a two-minute default statement timeout. The
-    same statement run again finds only what it has not repaired, so a
-    run that dies halfway costs nothing."""
+    """A first run is tens of thousands of rows against a two-minute default
+    statement timeout. The same statement run again finds only what it has
+    not repaired, so a run that dies halfway costs nothing."""
     written = str(repair.REPAIR_SQL)
     assert "LIMIT :batch" in written
-    assert "status = 'paused'" in written, "a second run would re-touch settled rows"
+    assert "s.was <> s.target" in written, "a second run would re-touch settled rows"
+    assert "cl.status = t.was" in written, "a link moved meanwhile is not overwritten"
 
 
 def test_the_stale_reason_goes_with_the_stale_status():
@@ -61,3 +84,9 @@ def test_the_stale_reason_goes_with_the_stale_status():
     lifted. Leaving it behind would put a reason on a link that is no
     longer paused."""
     assert "error_message = NULL" in str(repair.REPAIR_SQL)
+
+
+def test_no_story_is_written():
+    """The story is the authority and carries every human decision."""
+    for statement in (str(repair.COUNT_SQL), str(repair.REPAIR_SQL)):
+        assert "UPDATE articles" not in statement

@@ -130,6 +130,11 @@ UNGATED_BY_DESIGN = {
     # writes `expired`, which no stage selects, so it cannot start a stage's
     # work; gated, the 30-day rule would hold only on nights with rework.
     "expire-links",
+    # A link that disagrees with its story owes nothing to rework, and a link
+    # with an open row is left alone. It writes `extracted` or a verdict on a
+    # link that already has a story, which no stage selects; gated, a
+    # disagreement would last until a night that happened to have rework.
+    "repair-link-status",
     # A byline decision is owed to the article, not to `pipeline_rework`: no
     # review rewound a status, so no row names it. Behind the gate a decision
     # made on a quiet week would sit unapplied until a night that happened to
