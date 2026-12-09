@@ -79,8 +79,9 @@ def test_database_manager_context_calls_close(monkeypatch):
         assert close_calls == [True]
 
 
-def test_upsert_candidate_link_inserts_and_updates():
-    """upsert_candidate_link should normalize URLs and update existing rows."""
+def test_upsert_candidate_link_inserts_and_keeps_the_existing_status():
+    """upsert_candidate_link normalizes URLs, and a rediscovery of a URL it
+    already holds leaves the link's status as it was (plan item L4)."""
 
     with temporary_database() as (db_url, _):
         with DatabaseManager(database_url=db_url) as db:
@@ -113,7 +114,7 @@ def test_upsert_candidate_link_inserts_and_updates():
             ).one()
             assert row.id == first_id
             assert row.url == "https://example.com/story"
-            assert row.status == "processed"
+            assert row.status == "new", "a rediscovery never resets a link"
 
 
 def test_upsert_candidate_link_handles_single_lock(monkeypatch):

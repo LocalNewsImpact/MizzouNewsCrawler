@@ -3,7 +3,8 @@
 Rules (2026-12-08 and 2026-12-09, decided by the user):
 
 - "Links that are in 'discovered' should expire after 30 days if not
-  processed further by then."
+  processed further by then." So does a link at `verification_uncertain`,
+  which verification writes when a check errors and nothing reads.
 - The leftovers of the old host-wide 403 pause expire on the same rule:
   links at `paused` that were never fetched (4,504 on 2026-12-08) and
   stories at `paused` with no text (128). "They are past 30 days they
@@ -34,6 +35,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 DISCOVERED = "discovered"
+#: Written by URL verification when a check errors, and read by nothing:
+#: verification selects `discovered`. Waits for nothing, so it expires on
+#: the same rule.
+VERIFICATION_UNCERTAIN = "verification_uncertain"
 PAUSED = "paused"
 EXPIRED = "expired"
 DAYS = 30
@@ -115,7 +120,7 @@ def _params(days: int) -> dict:
     return {
         "days": days,
         "paused": PAUSED,
-        "link_statuses": [DISCOVERED, PAUSED],
+        "link_statuses": [DISCOVERED, VERIFICATION_UNCERTAIN, PAUSED],
     }
 
 
@@ -126,7 +131,8 @@ def expire(session: Session, *, days: int = DAYS, dry_run: bool = False) -> Expi
     params = _params(days)
     links = {str(r[0]): int(r[1]) for r in session.execute(_COUNT_LINKS, params)}
     out = Expired(
-        discovered=int(links.get(DISCOVERED, 0)),
+        discovered=int(links.get(DISCOVERED, 0))
+        + int(links.get(VERIFICATION_UNCERTAIN, 0)),
         paused_links=int(links.get(PAUSED, 0)),
     )
     if dry_run:

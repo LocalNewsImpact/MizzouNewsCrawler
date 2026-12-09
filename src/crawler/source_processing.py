@@ -442,13 +442,26 @@ class SourceProcessor:
         counter = self._get_counter_value()
         pause_threshold = self._calculate_pause_threshold()
         if counter >= pause_threshold:
+            # AN ACTIVE SOURCE AT ITS LIMIT IS TRIED AGAIN, FROM ZERO.
+            #
+            # Discovery selects only active sources, and reaching the limit
+            # pauses one. So an active source at the limit was resumed by a
+            # person -- the console's Resume (datadesk #524) writes the
+            # status and leaves this counter -- or its limit moved with its
+            # frequency. Returning no methods here picked it every run, did
+            # nothing, and neither paused nor reset it (plan item L5). It is
+            # tried again with a fresh count; if it still finds nothing, the
+            # count climbs and pauses it at the limit as before.
             logger.info(
-                "%s has reached failure threshold (%d/%d), not attempting discovery",
+                "%s is active at its failure threshold (%d/%d); resetting the "
+                "count and trying again",
                 self.source_name,
                 counter,
                 pause_threshold,
             )
-            return []
+            self.discovery._reset_no_effective_methods(self.source_id)
+            if isinstance(self.source_meta, dict):
+                self.source_meta["no_effective_methods_consecutive"] = 0
 
         telemetry = getattr(self.discovery, "telemetry", None)
         methods: list[DiscoveryMethod] = []
