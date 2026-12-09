@@ -97,6 +97,38 @@ ABANDONED = "failed_max_attempts"
 AWAITING_CLEANING = "extracted"
 
 
+#: WHAT THE WORK QUEUE WILL SERVE, in the queue's own terms.
+#:
+#: The queue offers a link only when its source is active and, for a host that
+#: needs a login, only when there is a login to perform
+#: (`work_queue._get_available_domains`). A rework row whose link fails either
+#: test is never served, so it is never charged an attempt and never abandoned:
+#: on 2026-12-08 the 42 rows for the paused St. Louis Business Journal kept
+#: the owed-work gate above zero, and every housekeeping run started its pods,
+#: asked the queue three times, logged "every domain is in cooldown" and ended.
+#:
+#: Those rows stay open -- the work is still wanted, and a resumed source or a
+#: stored login makes them servable again -- but they are not counted as owed
+#: and are reported by reason instead (`unservable`).
+#:
+#: A login COOLING DOWN after a failure is not here: that is hours, the queue
+#: serves the host again by itself, and the row should be waiting when it does.
+SERVABLE = (
+    "s.status = 'active' "
+    "AND NOT (s.requires_login IS TRUE "
+    "         AND (s.auth_type IS NULL OR s.auth_secret_name IS NULL))"
+)
+
+#: A link ready to be fetched: queued for a first fetch with no article yet,
+#: or rewound for another (its article exists on purpose).
+READY = (
+    "((cl.status = :fetchable "
+    "  AND NOT EXISTS (SELECT 1 FROM articles a "
+    "                  WHERE a.candidate_link_id = cl.id)) "
+    " OR cl.status = :refetch)"
+)
+
+
 def _stage_statuses(record_type: str) -> list[str]:
     """Every status a housekeeping stage reads for this kind of record.
 
@@ -127,18 +159,58 @@ def links_to_fetch(session) -> list[str]:
         text(
             "SELECT DISTINCT cl.id FROM pipeline_rework r "
             "JOIN candidate_links cl ON cl.id = r.record_id "
+            # Only what the queue would hand a worker (`SERVABLE`). A row the
+            # queue will never serve is reported by `unservable`, not owed.
+            "JOIN sources s ON s.id = cl.source_id "
             "WHERE r.record_type = 'candidate_link' AND r.done_at IS NULL "
             "AND coalesce(r.attempts, 0) < :max_attempts "
-            # Ready for a FIRST fetch, or rewound for another. The article of
-            # a rewound link exists on purpose: replacing its body is the job.
-            "AND ((cl.status = :fetchable "
-            "      AND NOT EXISTS (SELECT 1 FROM articles a "
-            "                      WHERE a.candidate_link_id = cl.id)) "
-            "     OR cl.status = :refetch)"
+            f"AND {READY} AND {SERVABLE}"
         ),
         {"fetchable": FETCHABLE, "refetch": REFETCH, "max_attempts": MAX_ATTEMPTS},
     ).fetchall()
     return [r[0] for r in rows]
+
+
+def unservable(session) -> dict[str, int]:
+    """Open link rows the work queue will not serve, counted by reason.
+
+    The complement of `links_to_fetch` among links that are otherwise ready.
+    Printed by the owed-work gate so a row that is waiting on something a
+    person has to change -- a paused source, a login nobody stored -- is named,
+    rather than silently keeping housekeeping busy or silently skipped.
+    """
+    rows = session.execute(
+        text(
+            "SELECT CASE "
+            "  WHEN s.id IS NULL THEN 'link has no source' "
+            "  WHEN s.status IS NULL OR s.status <> 'active' "
+            "    THEN 'source ' || coalesce(s.status, 'has no status') "
+            "  ELSE 'needs a login and has no credentials' "
+            "END AS reason, count(*) "
+            "FROM pipeline_rework r "
+            "JOIN candidate_links cl ON cl.id = r.record_id "
+            "LEFT JOIN sources s ON s.id = cl.source_id "
+            "WHERE r.record_type = 'candidate_link' AND r.done_at IS NULL "
+            "AND coalesce(r.attempts, 0) < :max_attempts "
+            f"AND {READY} AND (s.id IS NULL OR NOT ({SERVABLE})) "
+            "GROUP BY 1"
+        ),
+        {"fetchable": FETCHABLE, "refetch": REFETCH, "max_attempts": MAX_ATTEMPTS},
+    ).fetchall()
+    return {str(reason): int(count) for reason, count in rows}
+
+
+def owed_now(session) -> int:
+    """How many records a housekeeping run can do something about now.
+
+    The owed-work gate's number. It counted every open row, so a row no stage
+    would ever serve kept every run starting: links the queue will not offer
+    (`unservable`), and before PR 787, stories enrichment refused. Now it is
+    the links the queue will serve plus the articles a stage selects --
+    including an article still at `extracted`, which cleaning owes.
+    """
+    articles = articles_in(session, [*_stage_statuses("article"), AWAITING_CLEANING])
+    return len(links_to_fetch(session)) + len(articles)
 
 
 def count_attempt(session, record_ids: list[str]) -> set[str]:
@@ -175,6 +247,8 @@ def count_attempt(session, record_ids: list[str]) -> set[str]:
         {"ids": list(record_ids), "outcome": ABANDONED, "max_attempts": MAX_ATTEMPTS},
     )
     abandoned = {row[0] for row in (spent.fetchall() if spent is not None else [])}
+    if abandoned:
+        _release_rewound(session, abandoned)
     session.commit()
     if abandoned:
         logger.info(
@@ -183,6 +257,52 @@ def count_attempt(session, record_ids: list[str]) -> set[str]:
             MAX_ATTEMPTS,
         )
     return abandoned
+
+
+def _release_rewound(session, link_ids) -> None:
+    """Give a rewound link back when its row is abandoned.
+
+    A link at `refetch` is served only through an open row (`REWORK_ONLY`), so
+    closing the row without touching the link left it at `refetch` for good:
+    unserved, unscheduled and unreported. `refetch.give_up` is how a rewind
+    ends everywhere else -- the article keeps its body and gets the outcome,
+    the link gets back the status it had.
+    """
+    from src.pipeline.refetch import give_up
+
+    rewound = [
+        r[0]
+        for r in session.execute(
+            text(
+                "SELECT id FROM candidate_links "
+                "WHERE id = ANY(:ids) AND status = :refetch"
+            ),
+            {"ids": list(link_ids), "refetch": REFETCH},
+        ).fetchall()
+    ]
+    if rewound:
+        give_up(session, rewound, outcome=ABANDONED)
+
+
+def refund_attempt(session, record_ids) -> None:
+    """Give back the attempt `count_attempt` charged for a fetch that never
+    happened: a login refused before the page was asked for, or a Cloudflare
+    challenge served in its place.
+
+    `refetch.refund_attempt` gave back the rewind's own try and never this
+    one, so three housekeeping runs with a refused login abandoned a row as
+    `failed_max_attempts` without one page request. Never below zero. No
+    commit: the caller commits with the article, as `refetch` does.
+    """
+    if record_ids:
+        session.execute(
+            text(
+                "UPDATE pipeline_rework SET attempts = CASE "
+                "  WHEN coalesce(attempts, 0) > 0 THEN attempts - 1 ELSE 0 END "
+                "WHERE done_at IS NULL AND record_id = ANY(:ids)"
+            ),
+            {"ids": list(record_ids)},
+        )
 
 
 def articles_in(session, statuses) -> list[str]:
@@ -230,7 +350,13 @@ def settle(session) -> int:
     """
     closed = session.execute(
         text(
-            "UPDATE pipeline_rework r SET done_at = now(), outcome = s.status "
+            # A link row closed with NO article was never fetched: say so in
+            # the outcome. Recorded as the bare status (`proxy_blocked`,
+            # `paused`) it read as finished work.
+            "UPDATE pipeline_rework r SET done_at = now(), outcome = CASE "
+            "  WHEN r.record_type = 'candidate_link' AND NOT EXISTS ("
+            "    SELECT 1 FROM articles na WHERE na.candidate_link_id = r.record_id)"
+            "  THEN 'not_fetched: ' || s.status ELSE s.status END "
             "FROM ("
             "  SELECT id AS rid, status, 'article' AS kind FROM articles"
             "  UNION ALL"

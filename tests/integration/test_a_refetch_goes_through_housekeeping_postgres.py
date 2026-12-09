@@ -37,7 +37,10 @@ def _seed(conn, suffix: str, status: str = "enrichment_skipped"):
         f"rh-art-{suffix}",
     )
     conn.execute(
-        text("INSERT INTO sources (id, host, host_norm) VALUES (:id, :h, :h)"),
+        text(
+            "INSERT INTO sources (id, host, host_norm, status) "
+            "VALUES (:id, :h, :h, 'active')"
+        ),
         {"id": source_id, "h": f"{suffix}.example"},
     )
     conn.execute(
@@ -290,7 +293,10 @@ def test_a_first_fetch_still_behaves_as_before():
     source_id, link_id = str(uuid.uuid4()), f"rh-first-{suffix}"
     with engine.begin() as conn:
         conn.execute(
-            text("INSERT INTO sources (id, host, host_norm) VALUES (:id, :h, :h)"),
+            text(
+                "INSERT INTO sources (id, host, host_norm, status) "
+                "VALUES (:id, :h, :h, 'active')"
+            ),
             {"id": source_id, "h": f"{suffix}.example"},
         )
         conn.execute(

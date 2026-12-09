@@ -78,6 +78,9 @@ def db(tmp_path):
     yield engine
     with engine.begin() as c:
         c.execute(sa.text("TRUNCATE pipeline_rework"))
+        c.execute(sa.text("DELETE FROM articles WHERE id LIKE 'guard-%'"))
+        c.execute(sa.text("DELETE FROM candidate_links WHERE id LIKE 'guard-%'"))
+        c.execute(sa.text("DELETE FROM sources WHERE id = 'guard-src'"))
     engine.dispose()
 
 
@@ -102,9 +105,43 @@ def _run_the_guard(tmp_path):
     )
 
 
-def _owe(engine, n):
+def _owe(engine, n, status="cleaned"):
+    """`n` real stories at `status`, each with an open classify row.
+
+    Real ones: the gate counts what a stage can take (`rework.owed_now`), and a
+    row naming a story that does not exist, or one at a status no stage reads,
+    is not work any stage can do.
+    """
     with engine.begin() as c:
+        c.execute(
+            sa.text(
+                "INSERT INTO sources (id, host, host_norm, status) VALUES "
+                "('guard-src', 'guard.example', 'guard.example', 'active') "
+                "ON CONFLICT DO NOTHING"
+            )
+        )
         for i in range(n):
+            c.execute(
+                sa.text(
+                    "INSERT INTO candidate_links (id, url, source, source_id, "
+                    "discovered_at, status, created_at) VALUES (:lid, :url, 'guard', "
+                    "'guard-src', now(), 'extracted', now())"
+                ),
+                {"lid": f"guard-link-{i}", "url": f"https://guard.example/{i}"},
+            )
+            c.execute(
+                sa.text(
+                    "INSERT INTO articles (id, candidate_link_id, url, status, text, "
+                    "created_at, extracted_at) VALUES (:id, :lid, :url, :status, "
+                    "'Body.', now(), now())"
+                ),
+                {
+                    "id": f"guard-{i}",
+                    "lid": f"guard-link-{i}",
+                    "url": f"https://guard.example/{i}",
+                    "status": status,
+                },
+            )
             c.execute(
                 sa.text(
                     "INSERT INTO pipeline_rework (record_type, record_id, stage, "
@@ -133,6 +170,14 @@ def test_an_empty_table_prints_a_bare_zero(db, tmp_path):
 def test_a_populated_table_prints_the_count(db, tmp_path):
     _owe(db, 3)
     assert _run_the_guard(tmp_path).stdout.strip() == "3"
+
+
+def test_it_counts_only_what_a_stage_can_take(db, tmp_path):
+    """A row whose record no stage reads is not work: counting it started
+    every stage every night for a record each would refuse (2026-12-08: 42
+    rows for a paused source kept the gate above zero)."""
+    _owe(db, 2, status="opinion")
+    assert _run_the_guard(tmp_path).stdout.strip() == "0"
 
 
 def test_it_counts_only_outstanding_rows(db, tmp_path):

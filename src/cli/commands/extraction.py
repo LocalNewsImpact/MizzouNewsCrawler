@@ -3481,6 +3481,16 @@ def _process_batch(
                         from src.pipeline.refetch import refund_attempt
 
                         refund_attempt(session, [str(url_id)])
+                    elif getattr(args, "rework", False) is True and (
+                        getattr(extractor, "refused_without_session", False) is True
+                        or getattr(extractor, "challenged", False) is True
+                    ):
+                        # A FIRST fetch owed by housekeeping was charged an
+                        # attempt too (`rework.count_attempt`); the page was
+                        # never served, so it gets that attempt back.
+                        from src.pipeline.rework import refund_attempt as refund_rework
+
+                        refund_rework(session, [str(url_id)])
 
                     # A PDF is settled, not retried: no parser reads it, and
                     # left at `article` it is fetched again every batch. A
@@ -3627,6 +3637,19 @@ def _process_batch(
 
                     try:
                         refund_attempt(session, [str(url_id)])
+                        session.commit()
+                    except Exception:
+                        logger.exception("Failed to refund the try for %s", url)
+                        session.rollback()
+                elif (
+                    getattr(args, "rework", False) is True
+                    and getattr(extractor, "challenged", False) is True
+                ):
+                    # The housekeeping attempt for a first fetch, likewise.
+                    from src.pipeline.rework import refund_attempt as refund_rework
+
+                    try:
+                        refund_rework(session, [str(url_id)])
                         session.commit()
                     except Exception:
                         logger.exception("Failed to refund the try for %s", url)
