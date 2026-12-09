@@ -155,7 +155,7 @@ def handle_housekeeping_command(args) -> int:
                 args.verbose,
             )
 
-            # 5. Check for candidates stuck in verification
+            # 5. Count links left at 'verification_uncertain'
             report["stuck_verification_candidates_warned"] = (
                 _check_stuck_verification_candidates(
                     session,
@@ -399,44 +399,52 @@ def _check_stuck_verification_candidates(
     session, stall_hours: int, verbose: bool
 ) -> int:
     """
-    Check for candidates stuck in 'verified' status without further progress.
+    Count links left at 'verification_uncertain' longer than `stall_hours`.
 
-    These candidates have been verified but are not moving to 'article'
-    status for extraction, which could indicate a queue management issue.
+    URL verification writes 'verification_uncertain' when a check errors
+    (src/services/url_verification.py) and nothing reads it: verification
+    selects 'discovered'. This used to count 'verified', a status nothing
+    writes, measured from `fetched_at`, a column nothing fills -- so it could
+    only ever say 0. A link at 'verification_uncertain' expires 30 days after
+    discovery (`expire-links`); this says how many are waiting meanwhile.
 
     Returns:
-        Number of candidates stuck (for reporting)
+        Number of links waiting (for reporting)
     """
-    print(f"5️⃣  Checking for candidates stuck in verification ({stall_hours}h+)...")
+    print(
+        f"5️⃣  Checking for links left at verification_uncertain ({stall_hours}h+)..."
+    )
     print()
 
-    count = session.execute(text(f"""
+    query = text("""
         SELECT COUNT(*) FROM candidate_links
-        WHERE status = 'verified'
-        AND fetched_at < NOW() - INTERVAL '{stall_hours} hours'
-    """)).scalar()
+        WHERE status = 'verification_uncertain'
+        AND discovered_at < NOW() - make_interval(hours => :hours)
+    """)
+    count = session.execute(query, {"hours": stall_hours}).scalar() or 0
 
     if count == 0:
-        print("   ✓ No candidates stuck in verification found")
+        print("   ✓ No links left at verification_uncertain")
         return 0
 
-    print(f"   ⚠️  Found {count} candidates stuck in 'verified' status")
+    print(f"   ⚠️  Found {count} links left at 'verification_uncertain'")
 
     if verbose:
-        # Show sample candidates and their age
-        samples = session.execute(text(f"""
-            SELECT source, url, fetched_at,
-                EXTRACT(EPOCH FROM (NOW() - fetched_at))/3600::INT as hours_stuck
+        samples = session.execute(
+            text("""
+            SELECT source, url, discovered_at
             FROM candidate_links
-            WHERE status = 'verified'
-            AND fetched_at < NOW() - INTERVAL '{stall_hours} hours'
-            ORDER BY fetched_at ASC
+            WHERE status = 'verification_uncertain'
+            AND discovered_at < NOW() - make_interval(hours => :hours)
+            ORDER BY discovered_at ASC
             LIMIT 5
-        """)).fetchall()
-        for source, url, fetched_at, hours_stuck in samples:
-            print(f"     - {source} ({hours_stuck}h): " f"{url[:50]}...")
+        """),
+            {"hours": stall_hours},
+        ).fetchall()
+        for source, url, discovered_at in samples:
+            print(f"     - {source} ({discovered_at}): {url[:50]}...")
 
-    print("   → This usually indicates an extraction queue bottleneck")
+    print("   → They expire 30 days after discovery (expire-links)")
     print()
 
     return count

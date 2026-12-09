@@ -217,3 +217,16 @@ def test_a_dry_run_counts_each_group_and_writes_nothing(db):
         assert _link_status(s, "px-d1")[0] == "discovered"
         assert _link_status(s, "px-d2")[0] == "paused"
         assert _story_row(s, "px-a8")[0] == "paused"
+
+
+def test_a_link_left_at_verification_uncertain_expires(db):
+    """Verification writes it when a check errors, and nothing reads it."""
+    from src.pipeline.link_expiry import expire
+
+    with db() as s:
+        _link(s, "px-u1", status="verification_uncertain", age=40)
+        _link(s, "px-u2", status="verification_uncertain", age=10)
+        s.commit()
+        expire(s)
+        assert _link_status(s, "px-u1")[0] == "expired"
+        assert _link_status(s, "px-u2")[0] == "verification_uncertain"

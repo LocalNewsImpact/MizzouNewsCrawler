@@ -835,15 +835,28 @@ def calculate_content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+#: Written when a link is first inserted and never by a rediscovery. A
+#: link's status is where its work got to and `meta` carries what was decided
+#: about it -- a reviewer's ruling under `review_verdict` among it. The upsert
+#: set both on every rediscovery, so a page found again went from `extracted`
+#: back to `discovered` with its ruling wiped (plan item L4, 2026-12-08).
+INSERT_ONLY_LINK_FIELDS = frozenset({"status", "meta"})
+
+
 def upsert_candidate_link(
     session,
     url: str,
     source: str,
     **kwargs,
 ) -> CandidateLink:
-    """Insert or update candidate link (idempotent by URL).
+    """Insert a candidate link, or leave the one already held as it is.
 
     Deduplication ignores scheme differences (http vs https) and www prefix.
+
+    REDISCOVERY NEVER RESETS A LINK. On a URL already held, nothing in
+    `INSERT_ONLY_LINK_FIELDS` is written, and any other field is written only
+    where the row has none: a rediscovery may fill in a publish date the
+    first pass missed, and may not move a link to another dataset or source.
     """
     # Normalize URL for storage (strips www, query params, fragments)
     normalized_url = normalize_url(url)
@@ -884,9 +897,11 @@ def upsert_candidate_link(
                 normalized_url,
             )
             existing.url = normalized_url
-        # Update existing record with new data
+        # Fill what the row lacks; never overwrite what it holds.
         for key, value in kwargs.items():
-            if hasattr(existing, key) and value is not None:
+            if key in INSERT_ONLY_LINK_FIELDS or value is None:
+                continue
+            if hasattr(existing, key) and getattr(existing, key) in (None, ""):
                 setattr(existing, key, value)
         # Commit with retry to mitigate transient sqlite locks
         _commit_with_retry(session)
