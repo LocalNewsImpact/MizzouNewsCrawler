@@ -92,7 +92,12 @@ _EXPIRE_STORY = text(
     "UPDATE articles SET status = :expired, metadata = CAST("
     "COALESCE(CAST(metadata AS jsonb), '{}'::jsonb) "
     "|| jsonb_build_object('expired', jsonb_build_object("
-    "'from', :paused, 'reason', :reason, 'at', now()::text)) AS json) "
+    # Typed: jsonb_build_object takes any type, so an untyped parameter
+    # is one Postgres cannot place. psycopg2 inlines the values and hid
+    # this; pg8000, which production uses, sends them as parameters and
+    # failed every run with "could not determine data type of parameter".
+    "'from', CAST(:paused AS text), 'reason', CAST(:reason AS text), "
+    "'at', now()::text)) AS json) "
     "WHERE id = :id AND status = :paused"
 )
 _EXPIRE_STORY_LINK = text(
