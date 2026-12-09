@@ -87,6 +87,8 @@ def _create_wire_test_article(
     *,
     article_status: str = "cleaned",
     wire_status: str = "processing",
+    meta: dict | None = None,
+    wire_check_metadata: dict | None = None,
 ) -> dict[str, str | datetime]:
     """Create candidate link + article records for wire detection tests."""
 
@@ -112,6 +114,8 @@ def _create_wire_test_article(
             raw="Sample content",
             extracted_at=extracted_at,
             wire_check_status=wire_status,
+            meta=meta,
+            wire_check_metadata=wire_check_metadata,
         )
         session.add(article)
         session.commit()
@@ -918,6 +922,134 @@ class TestApplyDetectionResult:
                 db.close()
         finally:
             _cleanup_wire_test_article(record["article_id"], record["candidate_id"])
+
+
+class TestAWireCheckRespectsItsLimitAndAPersonsRuling:
+    """Plan items L10 and L8 (2026-12-08 record-path review)."""
+
+    @staticmethod
+    def _result(record, *, status="ok", matched=True):
+        media_article = MediaCloudArticle(
+            article_id=record["article_id"],
+            source=str(record["source"]),
+            url=record["url"],
+            title=str(record["title"]),
+            extracted_at=record["extracted_at"].replace(tzinfo=timezone.utc),
+        )
+        return DetectionResult(
+            article=media_article,
+            query='"Unit Test Article"',
+            story_count=3 if matched else 0,
+            matched_story_count=2 if matched else 0,
+            matched_hosts=["wire.example"] if matched else [],
+            matched_story_ids=["101", "102"] if matched else [],
+            status=status,
+            queried_at=datetime.now(timezone.utc),
+        )
+
+    @staticmethod
+    def _pending(record):
+        return continuous_processor.PendingWireArticle(
+            id=record["article_id"],
+            url=record["url"],
+            title=str(record["title"]),
+            source=str(record["source"]),
+            extracted_at=record["extracted_at"],
+            status="cleaned",
+        )
+
+    @staticmethod
+    def _read(record):
+        db = DatabaseManager()
+        try:
+            session = db.session
+            article = session.query(Article).filter_by(id=record["article_id"]).one()
+            link = (
+                session.query(CandidateLink).filter_by(id=record["candidate_id"]).one()
+            )
+            return (
+                article.status,
+                link.status,
+                article.wire,
+                article.wire_check_status,
+                article.wire_check_metadata,
+            )
+        finally:
+            db.close()
+
+    def test_an_error_keeps_the_reclaim_count(self) -> None:
+        """The count is the only bound on retries; an error used to erase it."""
+        record = _create_wire_test_article(
+            wire_check_metadata={"reclaims": 2, "reclaimed_from": "error"}
+        )
+        try:
+            continuous_processor._apply_detection_result(
+                self._pending(record), self._result(record, status="http_error")
+            )
+            _, _, _, check_status, metadata = self._read(record)
+        finally:
+            _cleanup_wire_test_article(record["article_id"], record["candidate_id"])
+
+        assert check_status == "error"
+        assert metadata["reclaims"] == 2
+        assert metadata["reclaimed_from"] == "error"
+
+    def test_a_completed_check_keeps_the_reclaim_count(self) -> None:
+        record = _create_wire_test_article(wire_check_metadata={"reclaims": 1})
+        try:
+            continuous_processor._apply_detection_result(
+                self._pending(record), self._result(record, matched=False)
+            )
+            metadata = self._read(record)[4]
+        finally:
+            _cleanup_wire_test_article(record["article_id"], record["candidate_id"])
+
+        assert metadata["reclaims"] == 1
+        assert metadata.get("status") == "ok"
+
+    def test_a_reviewers_ruling_stands_against_a_match(self) -> None:
+        """A reviewer ruled the story is not wire copy; a headline match on
+        MediaCloud does not turn it back."""
+        record = _create_wire_test_article(
+            meta={
+                "review_decided": {
+                    "wire:cleaning": {
+                        "claim": "wire",
+                        "stage": "cleaning",
+                        "decision": "restore",
+                        "at": "2026-12-01T00:00:00+00:00",
+                    }
+                }
+            }
+        )
+        try:
+            matched = continuous_processor._apply_detection_result(
+                self._pending(record), self._result(record)
+            )
+            status, link, wire, check_status, _ = self._read(record)
+        finally:
+            _cleanup_wire_test_article(record["article_id"], record["candidate_id"])
+
+        assert matched is True
+        assert status == "cleaned"
+        assert link == "article"
+        assert check_status == "complete"
+        payload = json.loads(wire) if isinstance(wire, str) else wire
+        assert payload.get("provider") == "mediacloud", "the evidence is still kept"
+
+    def test_a_status_changed_by_hand_stands_against_a_match(self) -> None:
+        record = _create_wire_test_article(
+            meta={"status_change": {"from": "wire", "to": "cleaned", "by": "hand"}}
+        )
+        try:
+            continuous_processor._apply_detection_result(
+                self._pending(record), self._result(record)
+            )
+            status, link = self._read(record)[:2]
+        finally:
+            _cleanup_wire_test_article(record["article_id"], record["candidate_id"])
+
+        assert (status, link) == ("cleaned", "article")
 
 
 class TestCommandArgumentsRegression:

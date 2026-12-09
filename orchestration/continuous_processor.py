@@ -477,6 +477,44 @@ def _claim_wire_articles(limit: int) -> list[PendingWireArticle]:
     return claimed
 
 
+#: A person's ruling on a story is never changed by a detector. The same two
+#: keys `recheck_content_type` reads: a console decision
+#: (`lnic_contracts.review_note.DECISIONS_KEY`) and a status somebody changed
+#: by hand. A MediaCloud headline match on such a story is still recorded in
+#: `articles.wire` -- the detector's column -- but the status and the link stay
+#: as the person left them (plan item L8).
+HUMAN_RULING_KEYS = ("review_decided", "status_change")
+
+
+def _as_dict(value) -> dict:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _ruled_by_a_person(article_metadata) -> bool:
+    meta = _as_dict(article_metadata)
+    return any(meta.get(key) for key in HUMAN_RULING_KEYS)
+
+
+def _keep_reclaims(previous, metadata: dict) -> dict:
+    """Carry the reclaim count onto the new check's metadata.
+
+    `reclaim.reclaim_stranded` bounds retries by `reclaims` in this column.
+    Every check overwrote it, so an error reset the count and a failing
+    check cycled for ever (plan item L10).
+    """
+    before = _as_dict(previous)
+    out = dict(metadata or {})
+    for key in ("reclaims", "reclaimed_from"):
+        if key in before and key not in out:
+            out[key] = before[key]
+    return out
+
+
 def _apply_detection_result(
     pending: PendingWireArticle,
     result,
@@ -492,7 +530,7 @@ def _apply_detection_result(
             attempted_at = attempted_at.astimezone(timezone.utc).replace(tzinfo=None)
         article.wire_check_attempted_at = attempted_at
 
-        metadata = result.to_metadata()
+        metadata = _keep_reclaims(article.wire_check_metadata, result.to_metadata())
         article.wire_check_metadata = metadata
 
         if result.status != "ok":
@@ -543,11 +581,19 @@ def _apply_detection_result(
                 },
             )
 
-            if article.status != "wire":
-                article.status = "wire"
+            if _ruled_by_a_person(article.meta):
+                logger.info(
+                    "MediaCloud matched article %s, which a person has ruled on; "
+                    "status left at %s",
+                    pending.id,
+                    article.status,
+                )
+            else:
+                if article.status != "wire":
+                    article.status = "wire"
 
-            if article.candidate_link:
-                article.candidate_link.status = "wire"
+                if article.candidate_link:
+                    article.candidate_link.status = "wire"
 
         session.commit()
 
