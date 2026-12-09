@@ -742,11 +742,53 @@ CANDIDATE_EXTRACTED_SQL = text(
     "WHERE id = :id"
 )
 
-PAUSE_CANDIDATE_LINKS_SQL = text(
-    "UPDATE candidate_links "
-    "SET status = :status, error_message = :error "
-    "WHERE url LIKE :host_like OR source = :host"
+#: A refusal pauses the SOURCE, never its links.
+#:
+#: This used to set every link `WHERE url LIKE '%host%' OR source = :host` to
+#: `paused`, whatever it said: 4,504 never-fetched links and 117 holding a
+#: cleaned story sat there on 2026-12-08, and nothing ever set one back. A
+#: substring of the host also matched other publishers' URLs that carried it.
+#:
+#: The source is the one switch every selector already reads -- both
+#: extraction paths and the work queue serve only an active source -- so its
+#: links stay owed, an open rework row stays open (`rework.unservable` names
+#: it "source paused"), and resuming the source is the whole of the undo.
+#: `paused_at` and `paused_reason` are the columns discovery's own pause
+#: writes, so one review reads both. Matched on the link's `source_id`.
+#:
+#: Only an active source: a pause never overwrites a retirement, and a second
+#: refusal does not move the date of the first.
+PAUSE_SOURCE_SQL = text(
+    "UPDATE sources SET status = 'paused', paused_at = CURRENT_TIMESTAMP, "
+    "paused_reason = :reason "
+    "WHERE id = (SELECT source_id FROM candidate_links WHERE id = :link_id) "
+    "AND (status IS NULL OR status = 'active')"
 )
+
+
+def _pause_source(session, link_id, reason: str) -> bool:
+    """Pause the source of this link, and say whether one was paused.
+
+    A challenge page or a 403 wall is the site's answer to the crawler, not to
+    one URL. Rule (2026-12-07): a challenge means stop and pause -- no retry
+    schedule, no probe. Every further challenged request counts against the
+    crawler's reputation on every site behind the same vendor. A person
+    reads the reason and resumes the source.
+    """
+    try:
+        result = safe_session_execute(
+            session, PAUSE_SOURCE_SQL, {"reason": reason[:500], "link_id": str(link_id)}
+        )
+        session.commit()
+    except Exception:
+        logger.exception("Failed to pause the source of %s", link_id)
+        session.rollback()
+        return False
+    paused = bool(getattr(result, "rowcount", 0))
+    if paused:
+        logger.warning("Paused the source of %s: %s", link_id, reason)
+    return paused
+
 
 # `content` is deliberately absent: it is the canonical capture and is never
 # written after insert. This statement used to carry "content = :content" bound
@@ -2408,29 +2450,37 @@ def _process_batch(
                             url,
                             title[:100],
                         )
-                        # Mark as failed and skip this URL -- unless it is a
-                        # re-fetch. A rewound link moved to `proxy_blocked` is a
-                        # re-fetch nobody will make again: on 2026-12-07 seven
-                        # St. Louis Business Journal stubs ended there on
-                        # Cloudflare's "Just a moment..." page. It stays owed,
-                        # gets its try back, and the site backs off.
+                        # The page was never served, so this was not a try at
+                        # it: the link stays owed, a re-fetch or a housekeeping
+                        # row gets its try back, and the SOURCE is paused for a
+                        # person to look at. A first fetch used to end at
+                        # `proxy_blocked` while the rest of the batch went on
+                        # asking the same host; 35 links sat there on
+                        # 2026-12-08, their rows closed as if fetched.
                         try:
                             if status == REFETCH:
                                 from src.pipeline.refetch import refund_attempt
 
                                 refund_attempt(session, [str(url_id)])
-                                extractor._handle_captcha_backoff(domain)
-                                skipped_domains.add(domain)
-                            else:
-                                safe_session_execute(
-                                    session,
-                                    CANDIDATE_STATUS_UPDATE_SQL,
-                                    {"status": "proxy_blocked", "id": str(url_id)},
+                            elif getattr(args, "rework", False) is True:
+                                from src.pipeline.rework import (
+                                    refund_attempt as refund_rework,
                                 )
+
+                                refund_rework(session, [str(url_id)])
                             session.commit()
                         except Exception:
-                            logger.exception("Failed to mark URL as proxy_blocked")
+                            logger.exception("Failed to refund the try for %s", url)
                             session.rollback()
+                        skipped_domains.add(domain)
+                        backoff = getattr(extractor, "_handle_captcha_backoff", None)
+                        if callable(backoff):
+                            backoff(domain)
+                        _pause_source(
+                            session,
+                            url_id,
+                            f"Challenge page from {domain}: {title[:100]}",
+                        )
 
                         error_msg = f"Proxy challenge detected: {title[:100]}"
                         metrics.error_message = error_msg
@@ -3686,6 +3736,12 @@ def _process_batch(
                         logger.exception("Failed to refund the try for %s", url)
                         session.rollback()
 
+                # A bot check the site served pauses the source. Only that:
+                # this exception is also raised when OUR proxy fails, and a
+                # proxy outage must not switch off every source it touched.
+                if getattr(extractor, "challenged", False) is True:
+                    _pause_source(session, url_id, f"Challenge page from {domain}")
+
                 # Track as domain failure to skip remaining URLs from this domain
                 domain_failures[domain] = domain_failures.get(domain, 0) + 1
                 logger.warning(
@@ -3749,33 +3805,12 @@ def _process_batch(
                         )
                         skipped_domains.add(domain)
                         domain_failures[domain] = max_failures_per_domain
-                        # Cap at max failures once rate limited/blocked
-                        # If this looks like bot protection (HTTP 403), attempt to
-                        # proactively pause candidate links for this host so we
-                        # don't keep retrying and triggering more blocks.
-                        try:
-                            host_val = getattr(metrics, "host", domain)
-                            if host_val:
-                                reason = "Auto-paused: multiple HTTP 403 responses"
-                                host_like = f"%{host_val}%"
-                                safe_session_execute(
-                                    session,
-                                    PAUSE_CANDIDATE_LINKS_SQL,
-                                    {
-                                        "status": "paused",
-                                        "error": reason,
-                                        "host_like": host_like,
-                                        "host": host_val,
-                                    },
-                                )
-                                session.commit()
-                                logger.warning(
-                                    "Auto-paused host %s after exception", host_val
-                                )
-                        except Exception:
-                            # Don't raise from the pause attempt; just log and continue
-                            logger.exception(
-                                "Failed to auto-pause host during exception handling"
+                        # A 429 is a pace the site asked for: the domain is
+                        # skipped for this batch and nothing else changes. A
+                        # 403 wall is a refusal, and pauses the source.
+                        if is_bot_protection:
+                            _pause_source(
+                                session, url_id, f"HTTP 403 from {domain}: {error_str}"
                             )
                 else:
                     # Track other failures for domain awareness
@@ -3833,33 +3868,13 @@ def _process_batch(
                     seen = host_403_tracker.setdefault(host, set())
                     seen.add(str(url_id))
 
-                    # If we've seen multiple 403s from this host in this run,
-                    # mark all candidate links from this host as paused
+                    # Two links refused in one run is the site, not the URL.
                     if len(seen) >= 2:
-                        reason = "Auto-paused: multiple HTTP 403 responses"
-                        host_like = f"%{host}%"
-                        try:
-                            safe_session_execute(
-                                session,
-                                PAUSE_CANDIDATE_LINKS_SQL,
-                                {
-                                    "status": "paused",
-                                    "error": reason,
-                                    "host_like": host_like,
-                                    "host": host,
-                                },
-                            )
-                            session.commit()
-                            logger.warning(
-                                "Auto-paused host %s after repeated 403s",
-                                host,
-                            )
-                        except Exception:
-                            logger.exception(
-                                "Failed to pause candidate links for %s",
-                                host,
-                            )
-                            session.rollback()
+                        _pause_source(
+                            session,
+                            url_id,
+                            f"HTTP 403 on {len(seen)} links from {host} in one run",
+                        )
 
         # Log domain skipping summary
         if skipped_domains:
@@ -4017,13 +4032,26 @@ def _run_post_extraction_cleaning(domains_to_articles, db=None):
                             article_id[:8],
                             title[:100],
                         )
-                        # Mark as error status to exclude from BigQuery
-                        safe_session_execute(
-                            session,
-                            text("UPDATE articles SET status = 'error' WHERE id = :id"),
-                            {"id": article_id},
-                        )
-                        _commit_with_retry(session)
+                        # The stored body is the challenge, not the story, so
+                        # the story is fetched again -- through housekeeping,
+                        # which serves it only while the source is active, and
+                        # a second challenge pauses the source. It used to be
+                        # set to `error`, which nothing reads and settle closed
+                        # as finished. Not cleaned meanwhile, so not exported.
+                        from src.pipeline.refetch import mark
+
+                        try:
+                            mark(
+                                session,
+                                [article_id],
+                                by="cleaning",
+                                reason=f"the stored body is a challenge page: {title[:80]}",
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Failed to send %s back for a re-fetch", article_id
+                            )
+                            session.rollback()
                         continue
 
                     if not original_content.strip():

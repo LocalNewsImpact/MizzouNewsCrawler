@@ -91,6 +91,26 @@ class TestTheExtractionLoop:
 
     def test_a_challenge_title_does_not_end_a_refetch(self):
         at = self.SOURCE.index("Proxy/bot challenge detected for %s")
-        block = self.SOURCE[at : at + 2000]
+        block = self.SOURCE[at : at + 2500]
         assert "if status == REFETCH:" in block
-        assert block.index("refund_attempt(") < block.index('"proxy_blocked"')
+        assert block.index("refund_attempt(") < block.index("_pause_source(")
+
+    def test_a_challenge_title_holds_a_first_fetch_and_pauses_the_source(self):
+        """A first fetch no longer ends at `proxy_blocked` while the batch goes
+        on asking the same host: the link stays owed and the source pauses."""
+        at = self.SOURCE.index("Proxy/bot challenge detected for %s")
+        block = self.SOURCE[at : at + 2500]
+        assert '"proxy_blocked", "id"' not in block
+        assert "refund_rework(" in block
+        assert "skipped_domains.add(domain)" in block
+        assert "_pause_source(" in block
+
+    def test_a_proxy_failure_does_not_pause_a_source(self):
+        """`ProxyChallengeError` is raised for our own proxy failing too; only
+        a bot check the site served pauses its source."""
+        at = self.SOURCE.index("except ProxyChallengeError as e:")
+        block = self.SOURCE[at : at + 3500]
+        guard = block.index(
+            'if getattr(extractor, "challenged", False) is True: _pause_source('
+        )
+        assert guard > 0

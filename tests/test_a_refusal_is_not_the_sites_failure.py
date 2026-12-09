@@ -110,8 +110,8 @@ class TestOurOwnBackOffIsNotTheSiteRefusing:
         source = inspect.getsource(extraction._process_batch)
         ours = source.index("if _in_our_own_backoff(error_str):")
         theirs = source.index("elif is_rate_limit or is_bot_protection:")
-        pause = source.index("PAUSE_CANDIDATE_LINKS_SQL", theirs)
+        pause = source.index("_pause_source(", theirs)
         assert ours < theirs < pause
-        assert "PAUSE_CANDIDATE_LINKS_SQL" not in source[ours:theirs]
+        assert "_pause_source(" not in source[ours:theirs]
         assert "skipped_domains.add(domain)" in source[ours:theirs]
         assert "domain_failures" not in source[ours:theirs]

@@ -60,7 +60,7 @@ spec:
               echo ""
 
               # Run housekeeping command
-              # --candidate-expiration-days 7: Mark candidates in 'article' status older than 7 days as paused
+              # --candidate-expiration-days 7: Report links waiting at 'article' over 7 days (moves nothing)
               # --extraction-stall-hours 24: Warn about articles stuck in extraction for 24+ hours
               # --cleaning-stall-hours 24: Warn about articles stuck in cleaning for 24+ hours
               # --verification-stall-hours 24: Warn about candidates stuck in verification for 24+ hours

@@ -1,3 +1,13 @@
+"""A 403 wall pauses the source, and leaves every link as it was.
+
+The pause used to set every link `WHERE url LIKE '%host%' OR source = :host`
+to `paused` -- links already extracted, links on other publishers whose URLs
+carried the host -- and nothing ever set one back: 4,504 never-fetched links
+and 117 holding a cleaned story on 2026-12-08. The source is the switch every
+selector already reads, so pausing it holds the links and resuming it is the
+whole undo.
+"""
+
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -10,188 +20,145 @@ from src.models.database import DatabaseManager
 
 
 class FakeExtractor:
-    def __init__(self, raise_on_extract=True):
-        self.raise_on_extract = raise_on_extract
+    """example.com refuses; every other host answers with nothing usable."""
 
     def extract_content(self, url, metrics=None):
-        # Simulate an extraction that fails with HTTP 403; we set metrics
-        # attributes so the telemetry logic will see them.
+        if url.split("/")[2] != "example.com":
+            return {}
         if metrics is not None:
             metrics.http_status_code = 403
-            # extract host from url naively for test; the real extractor
-            # would set a host value on the metrics
             metrics.host = "example.com"
-
-        if self.raise_on_extract:
-            raise Exception("HTTP 403")
-        return {}
+        raise Exception("HTTP 403")
 
     def _check_rate_limit(self, domain):
         return False
 
 
 @pytest.fixture()
-def db_manager(tmp_path):
-    # Use an on-disk sqlite DB under tmp_path to allow SQLAlchemy to open
-    db_path = tmp_path / "test.db"
-    db_url = f"sqlite:///{db_path}"
-    dm = DatabaseManager(database_url=db_url)
-
-    # Create minimal candidate_links and articles tables required by the
-    # _process_batch function and by the test.
+def dm(tmp_path):
+    dm = DatabaseManager(database_url=f"sqlite:///{tmp_path / 'test.db'}")
     with dm.engine.begin() as conn:
-        # Check if tables exist first
-        res = conn.execute(
+        conn.execute(text("DROP TABLE IF EXISTS candidate_links"))
+        conn.execute(text("DROP TABLE IF EXISTS articles"))
+        conn.execute(text("DROP TABLE IF EXISTS sources"))
+        conn.execute(text("""
+            CREATE TABLE candidate_links (
+                id TEXT PRIMARY KEY, url TEXT, source TEXT, source_id TEXT,
+                status TEXT, error_message TEXT, created_at TEXT,
+                discovered_at TEXT, meta TEXT)
+            """))
+        conn.execute(
+            text("CREATE TABLE articles (id TEXT PRIMARY KEY, candidate_link_id TEXT)")
+        )
+        conn.execute(text("""
+            CREATE TABLE sources (
+                id TEXT PRIMARY KEY, host TEXT, canonical_name TEXT,
+                status TEXT, paused_at TEXT, paused_reason TEXT)
+            """))
+        conn.execute(
             text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='candidate_links'"
+                "INSERT INTO sources (id, host, status) VALUES "
+                "('src-ex', 'example.com', 'active'), "
+                "('src-other', 'notexample.com', 'active'), "
+                "('src-retired', 'retired.example', 'retired')"
             )
         )
-        if not res.fetchone():
-            conn.execute(text("""
-                    CREATE TABLE candidate_links (
-                        id TEXT PRIMARY KEY,
-                        url TEXT,
-                        source TEXT,
-                        source_id TEXT,
-                        status TEXT,
-                        error_message TEXT,
-                        created_at TEXT,
-                        discovered_at TEXT
-                    )
-                    """))
-
-        res = conn.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='articles'"
-            )
-        )
-        if not res.fetchone():
-            conn.execute(text("""
-                    CREATE TABLE articles (
-                        id TEXT PRIMARY KEY,
-                        candidate_link_id TEXT
-                    )
-                    """))
-
     return dm
 
 
-def insert_candidate(conn, id_, url, source, status="article"):
+def _link(conn, url, source_id, status="article"):
+    lid = str(uuid.uuid4())
+    now = datetime.now().isoformat()
     conn.execute(
         text(
-            "INSERT INTO candidate_links "
-            "(id, url, source, status, created_at, discovered_at)"
-            " VALUES "
-            "(:id, :url, :source, :status, :created_at, :discovered_at)"
+            "INSERT INTO candidate_links (id, url, source, source_id, status, "
+            "created_at, discovered_at) VALUES (:id, :url, :src, :sid, :status, "
+            ":now, :now)"
         ),
         {
-            "id": id_,
+            "id": lid,
             "url": url,
-            "source": source,
+            "src": url.split("/")[2],
+            "sid": source_id,
             "status": status,
-            "created_at": datetime.now().isoformat(),
-            "discovered_at": datetime.now().isoformat(),
+            "now": now,
         },
     )
+    return lid
 
 
-def test_pause_on_two_403s(db_manager):
-    dm = db_manager
-    # Insert two example.com candidate links to trigger host pause
+def _source(dm, sid):
     with dm.engine.begin() as conn:
-        id1 = str(uuid.uuid4())
-        id2 = str(uuid.uuid4())
-        insert_candidate(conn, id1, "https://example.com/a", "example.com")
-        insert_candidate(conn, id2, "https://example.com/b", "example.com")
+        return conn.execute(
+            text("SELECT status, paused_at, paused_reason FROM sources WHERE id = :id"),
+            {"id": sid},
+        ).one()
 
-    # Prepare args object with minimal attributes used by _process_batch
+
+def test_a_pause_is_written_on_the_source(dm):
+    with dm.engine.begin() as conn:
+        lid = _link(conn, "https://example.com/a", "src-ex")
+    session = dm.session
+
+    assert extraction._pause_source(session, lid, "HTTP 403 from example.com")
+
+    status, paused_at, reason = _source(dm, "src-ex")
+    assert status == "paused"
+    assert paused_at is not None
+    assert reason == "HTTP 403 from example.com"
+
+
+def test_a_pause_does_not_overwrite_a_retirement(dm):
+    with dm.engine.begin() as conn:
+        lid = _link(conn, "https://retired.example/a", "src-retired")
+
+    assert not extraction._pause_source(dm.session, lid, "HTTP 403")
+    assert _source(dm, "src-retired")[0] == "retired"
+
+
+def test_a_second_refusal_keeps_the_first_reason(dm):
+    with dm.engine.begin() as conn:
+        lid = _link(conn, "https://example.com/a", "src-ex")
+    extraction._pause_source(dm.session, lid, "first")
+    extraction._pause_source(dm.session, lid, "second")
+    assert _source(dm, "src-ex")[2] == "first"
+
+
+def test_two_403s_pause_the_source_and_touch_no_link(dm):
+    with dm.engine.begin() as conn:
+        a = _link(conn, "https://example.com/a", "src-ex")
+        b = _link(conn, "https://example.com/b", "src-ex")
+        # Carries the host in its URL; the old LIKE paused it too.
+        other = _link(conn, "https://notexample.com/example.com/c", "src-other")
+        done = _link(conn, "https://example.com/done", "src-ex", status="extracted")
+
     class Args:
         source = None
         limit = 10
         continue_on_error = True
         skip_telemetry = True
-        db_url = db_manager.database_url
         batch_size = 10
 
-    args = Args()
-
-    # Create fake extractor that sets metrics to 403 and raises
-    fake_extractor = FakeExtractor()
-    fake_byline = None
-    fake_content_cleaner = type(
-        "C", (), {"process_single_article": lambda *a, **k: ("", {})}
-    )()
-    fake_telemetry = type("T", (), {"record_extraction": lambda *a, **k: None})()
-
-    # Call _process_batch twice, first will record one 403, second will hit
-    # threshold and pause candidate links.
-    # Note: _process_batch expects a DatabaseManager session via
-    # DatabaseManager(). We call it with our DatabaseManager to ensure
-    # it connects to the test DB.
-
-    # First run
-    host_403_tracker = {}
-    domains_for_cleaning = defaultdict(list)
     extraction._process_batch(
-        args,
-        fake_extractor,
-        fake_byline,
-        fake_content_cleaner,
-        fake_telemetry,
+        Args(),
+        FakeExtractor(),
+        None,
+        type("C", (), {"process_single_article": lambda *a, **k: ("", {})})(),
+        type("T", (), {"record_extraction": lambda *a, **k: None})(),
         per_batch=10,
         batch_num=1,
-        host_403_tracker=host_403_tracker,
-        domains_for_cleaning=domains_for_cleaning,
+        host_403_tracker={},
+        domains_for_cleaning=defaultdict(list),
+        db=dm,
     )
 
-    # Second run - should pause
-    extraction._process_batch(
-        args,
-        fake_extractor,
-        fake_byline,
-        fake_content_cleaner,
-        fake_telemetry,
-        per_batch=10,
-        batch_num=2,
-        host_403_tracker=host_403_tracker,
-        domains_for_cleaning=domains_for_cleaning,
-    )
-
-    # Print the tracker to see what's in it
-    print(f"Host 403 tracker: {host_403_tracker}")
-
-    # Monkey-patch the extraction module to use our database
-    original_db_init = extraction.DatabaseManager.__init__
-
-    def patched_init(self, database_url=None):
-        if database_url is None:
-            database_url = db_manager.database_url
-        return original_db_init(self, database_url)
-
-    extraction.DatabaseManager.__init__ = patched_init
-
-    # Run one more time to properly use our test database with the patch
-    extraction._process_batch(
-        args,
-        fake_extractor,
-        fake_byline,
-        fake_content_cleaner,
-        fake_telemetry,
-        per_batch=10,
-        batch_num=3,
-        host_403_tracker=host_403_tracker,
-        domains_for_cleaning=domains_for_cleaning,
-    )
-
-    # Now verify candidate_links rows are paused
+    assert _source(dm, "src-ex")[0] == "paused"
+    assert _source(dm, "src-other")[0] == "active"
     with dm.engine.begin() as conn:
-        res = conn.execute(
-            text("SELECT id, status, error_message, url FROM candidate_links")
+        statuses = dict(
+            conn.execute(text("SELECT id, status FROM candidate_links")).all()
         )
-        rows = list(res)
-        assert len(rows) == 2
-        for r in rows:
-            assert r[1] == "paused"  # status is the second column (index 1)
-            # error_message is the third column (index 2)
-            assert r[2] == "Auto-paused: multiple HTTP 403 responses"
+    assert statuses[a] == "article"
+    assert statuses[b] == "article"
+    assert statuses[other] == "article"
+    assert statuses[done] == "extracted"

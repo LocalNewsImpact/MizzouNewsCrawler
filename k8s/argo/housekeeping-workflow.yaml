@@ -123,6 +123,18 @@ spec:
         continueOn:
           failed: true
 
+    # 0a. Expire links still at `discovered` 30 days after discovery.
+    #
+    # Rule, 2026-12-08: a link not processed within 30 days of discovery
+    # expires. Verification is a pipeline stage and the pipeline is suspended,
+    # so a `discovered` link otherwise waits for a reactivation that may not
+    # come. A link with an open rework row is owed and is left alone. Before
+    # the gate, like the steps above: it owes nothing to rework.
+    - - name: expire-links
+        template: expire-links-step
+        continueOn:
+          failed: true
+
     # 0c. Recompute the byline review queue for every dataset.
     #
     # The signals live in `byline_review` and the person who acts on them works
@@ -891,6 +903,28 @@ spec:
         limits:
           cpu: 500m
           memory: 1Gi
+
+  - name: expire-links-step
+    metadata:
+      labels:
+        stage: maintenance
+        housekeeping: "true"
+    container:
+      image: us-central1-docker.pkg.dev/mizzou-news-crawler/mizzou-crawler/processor:${PROCESSOR_TAG}
+      imagePullPolicy: IfNotPresent
+      command:
+        - python
+        - -m
+        - src.cli.cli_modular
+        - expire-links
+      env: *db_env
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
 
   - name: anything-owed-step
     metadata:

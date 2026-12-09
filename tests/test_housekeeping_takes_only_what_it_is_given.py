@@ -125,6 +125,11 @@ UNGATED_BY_DESIGN = {
     # so it cannot start a stage's work; and gated, a link ingested on a quiet
     # night would go unchecked until a night that happened to have rework.
     "check-ingested",
+    # A link still at `discovered` 30 days after discovery owes nothing to
+    # rework -- a link with an open row is the one thing it leaves alone. It
+    # writes `expired`, which no stage selects, so it cannot start a stage's
+    # work; gated, the 30-day rule would hold only on nights with rework.
+    "expire-links",
     # A byline decision is owed to the article, not to `pipeline_rework`: no
     # review rewound a status, so no row names it. Behind the gate a decision
     # made on a quiet week would sit unapplied until a night that happened to

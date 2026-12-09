@@ -16,7 +16,13 @@ def test_a_finished_article_puts_its_link_at_extracted():
     agree, enriched is extracted 84% of the time, labeled 74%,
     enrichment_skipped 76%."""
     assert repair.FINISHED_LINK_STATUS == "extracted"
-    assert set(repair.FINISHED) == {"enriched", "labeled", "enrichment_skipped"}
+    assert set(repair.FINISHED) == {
+        "enriched",
+        "labeled",
+        "enrichment_skipped",
+        "cleaned",
+        "extracted",
+    }
 
 
 def test_a_judged_article_puts_its_link_at_the_same_verdict():
