@@ -80,10 +80,25 @@ def add_refetch_articles_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     parser.add_argument(
         "--rework",
+        dest="rework",
         action="store_true",
-        help="also flag the links in pipeline_rework, so a housekeeping run "
-        "fetches exactly these, then classifies and enriches them (links "
-        "already rewound are flagged too)",
+        default=True,
+        help="flag the links in pipeline_rework so housekeeping fetches, "
+        "classifies and enriches exactly these (the default; links already "
+        "rewound are flagged too)",
+    )
+    parser.add_argument(
+        "--no-rework",
+        dest="rework",
+        action="store_false",
+        help="rewind WITHOUT a housekeeping row: only for a pipeline "
+        "reactivated for this dataset, since nothing else fetches it",
+    )
+    parser.add_argument(
+        "--flag-unqueued",
+        action="store_true",
+        help="give every rewound link with no open housekeeping row one "
+        "(needs --by and --reason; --dataset narrows it)",
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
@@ -131,6 +146,15 @@ def _ids_from_query(session, args) -> list[str]:
     return [row[0] for row in (result.fetchall() if result is not None else [])]
 
 
+def _dataset_id(session, slug):
+    """A dataset slug to its id; None stays None (every dataset)."""
+    if not slug:
+        return None
+    from src.utils.dataset_utils import resolve_dataset_id
+
+    return resolve_dataset_id(session, slug)
+
+
 def handle_refetch_command(args) -> int:
     from src.models.database import DatabaseManager
     from src.pipeline import refetch
@@ -157,6 +181,24 @@ def handle_refetch_command(args) -> int:
                 print(f"    reason: {row['reason'] or '(none recorded)'}")
             return 0
 
+        if getattr(args, "flag_unqueued", False) is True:
+            try:
+                flagged = refetch.flag_unqueued(
+                    session,
+                    by=args.by,
+                    reason=args.reason,
+                    dataset=_dataset_id(session, args.dataset),
+                    dry_run=args.dry_run,
+                )
+            except refetch.Refused as exc:
+                print(f"refused: {exc}")
+                return 1
+            print(
+                f"rewound links given a housekeeping row: {flagged}"
+                + ("\n(dry run — nothing written)" if args.dry_run else "")
+            )
+            return 0
+
         if args.ids_file:
             ids = _ids_from_file(args.ids_file)
         elif args.dataset:
@@ -179,7 +221,7 @@ def handle_refetch_command(args) -> int:
                 dry_run=args.dry_run,
                 replay=args.replay,
                 archive_root=args.archive_root,
-                rework=getattr(args, "rework", False),
+                rework=getattr(args, "rework", True) is not False,
             )
         except refetch.Refused as exc:
             print(f"refused: {exc}")
@@ -193,8 +235,9 @@ def handle_refetch_command(args) -> int:
             + (f"\nreplay:    {counts['replay']}" if args.replay else "")
             + (
                 f"\nqueued for housekeeping: {counts.get('queued_for_rework', 0)}"
-                if getattr(args, "rework", False)
-                else ""
+                if getattr(args, "rework", True) is not False
+                else "\nNOT queued for housekeeping (--no-rework): only a "
+                "reactivated pipeline will fetch these"
             )
             + ("\n(dry run — nothing written)" if args.dry_run else "")
         )

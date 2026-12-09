@@ -76,12 +76,20 @@ PDF_DOCUMENT = "pdf_document"
 NO_STORY_TEXT = "no_story_text"
 #: Written before 2026-10-16. Rows still carrying it are read, never written.
 TEXT_UNAVAILABLE = "text_unavailable"
+#: The outcome a re-fetch ends with when the page answered with too little
+#: prose to be a story and no paywall wording (extraction's
+#: `MIN_CONTENT_LENGTH`).
+INSUFFICIENT_CONTENT = "insufficient_content"
 
 #: The cause a give-up names, as the status it files the record under.
 _STATUS_FOR_OUTCOME = {
     "404": NOT_FOUND,
     "410": NOT_FOUND,
     "pdf_document": PDF_DOCUMENT,
+    # Too little prose and no paywall wording. It used to set the link to
+    # `extracted` and leave the article untouched with no outcome: the rewind
+    # looked finished and was not.
+    INSUFFICIENT_CONTENT: NO_STORY_TEXT,
 }
 
 _ARTICLES_TO_MARK = text("""
@@ -303,7 +311,7 @@ def mark(
     dry_run: bool = False,
     replay: bool = False,
     archive_root: str | None = None,
-    rework: bool = False,
+    rework: bool = True,
 ) -> dict:
     """Rewind these articles' links so extraction will fetch them again.
 
@@ -317,6 +325,12 @@ def mark(
     and fetching it again costs a request, a credentialed session and the
     host's patience, and may no longer return the same page. An article with
     no capture recorded is rewound for an ordinary fetch.
+
+    ON BY DEFAULT (2026-12-08). The pipeline is suspended unless it is
+    reactivated for one dataset and a set time, and housekeeping fetches only
+    flagged links, so a rewind with no row was never fetched: 115 March stories
+    sat at `refetch` that way. `rework=False` is for a rewind meant for a
+    reactivated pipeline run, and nothing else.
 
     `rework` also flags each link in `pipeline_rework`, which makes the rewind a
     HOUSEKEEPING record: `argo submit --from cronworkflow/news-housekeeping`
@@ -396,6 +410,56 @@ def mark(
         "replay": replays,
         "queued_for_rework": queued,
     }
+
+
+_UNQUEUED = text("""
+    SELECT cl.id FROM candidate_links cl
+     WHERE cl.status = :refetch
+       AND (CAST(:dataset AS text) IS NULL OR cl.dataset_id = CAST(:dataset AS text))
+       AND NOT EXISTS (SELECT 1 FROM pipeline_rework r
+                        WHERE r.record_type = 'candidate_link'
+                          AND r.record_id = cl.id AND r.done_at IS NULL)
+""")
+
+
+def flag_unqueued(
+    session: Session,
+    *,
+    by: str,
+    reason: str,
+    dataset: str | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Give every rewound link that has no open rework row one.
+
+    The repair for rewinds written before marks carried their row by default:
+    those links wait at `refetch` for a pipeline run that is not coming. `by`
+    and `reason` are required, as for any rewind. Returns how many links were
+    (or, in a dry run, would be) flagged.
+    """
+    if not by or not by.strip():
+        raise Refused("flagging needs --by: who asked for it")
+    if not reason or not reason.strip():
+        raise Refused("flagging needs --reason")
+    ids = [
+        r[0]
+        for r in session.execute(
+            _UNQUEUED, {"refetch": REFETCH, "dataset": dataset}
+        ).fetchall()
+    ]
+    if dry_run or not ids:
+        return len(ids)
+    for link_id in ids:
+        session.execute(
+            _QUEUE_FOR_REWORK,
+            {
+                "link_id": link_id,
+                "reason": f"refetch: {reason.strip()}",
+                "by": by.strip(),
+            },
+        )
+    session.commit()
+    return len(ids)
 
 
 def marked(session: Session, dataset: str | None = None) -> list[dict]:

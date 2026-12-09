@@ -806,7 +806,9 @@ class TestContentValidationLogic:
         assert db.session.update_calls == [
             {
                 "id": "cand-1",
-                "status": "extracted",
+                # The link carries the verdict when no article is stored:
+                # `no_story_text`, not an `extracted` that produced nothing.
+                "status": "no_story_text",
                 "error": "Insufficient content (no paywall detected)",
             }
         ]
@@ -926,7 +928,9 @@ class TestContentValidationLogic:
         assert db.session.update_calls == [
             {
                 "id": "cand-queue",
-                "status": "extracted",
+                # The link carries the verdict when no article is stored:
+                # `no_story_text`, not an `extracted` that produced nothing.
+                "status": "no_story_text",
                 "error": "Insufficient content (no paywall detected)",
             }
         ]
@@ -1382,7 +1386,7 @@ class TestInsufficientContentIntegration:
         cloud_sql_session.expire_all()
         candidate = cloud_sql_session.get(CandidateLink, candidate_id)
         assert candidate is not None
-        assert candidate.status == "extracted"
+        assert candidate.status == "no_story_text"
         assert candidate.error_message == "Insufficient content (no paywall detected)"
 
         article_count = cloud_sql_session.execute(

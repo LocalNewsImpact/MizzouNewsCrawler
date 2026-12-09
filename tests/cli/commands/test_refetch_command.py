@@ -278,3 +278,51 @@ class TestTheParser:
         assert args.by == "d"
         assert args.reason == "r"
         assert args.func is cmd.handle_refetch_command
+
+
+class TestARewindCarriesItsHousekeepingRow:
+    """On by default: the pipeline is suspended unless reactivated, and only a
+    flagged link is fetched."""
+
+    def _capture(self, monkeypatch):
+        seen = {}
+
+        def mark(session, ids, **kw):
+            seen.update(kw)
+            return {"requested": 1, "marked": 1, "already": 0, "missing": 0}
+
+        monkeypatch.setattr("src.pipeline.refetch.mark", mark)
+        return seen
+
+    def test_the_default_queues_it(self, tmp_path, db, monkeypatch):
+        seen = self._capture(monkeypatch)
+        db(_Session())
+        path = tmp_path / "ids.txt"
+        path.write_text("a1\n")
+        cmd.handle_refetch_command(_args(ids_file=str(path), by="d", reason="r"))
+        assert seen["rework"] is True
+
+    def test_no_rework_has_to_be_asked_for(self, tmp_path, db, monkeypatch, capsys):
+        seen = self._capture(monkeypatch)
+        db(_Session())
+        path = tmp_path / "ids.txt"
+        path.write_text("a1\n")
+        cmd.handle_refetch_command(
+            _args(ids_file=str(path), by="d", reason="r", rework=False)
+        )
+        assert seen["rework"] is False
+        assert "NOT queued for housekeeping" in capsys.readouterr().out
+
+    def test_the_parser_defaults_to_rework(self):
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers()
+        cmd.add_refetch_articles_parser(sub)
+        assert parser.parse_args(["refetch-articles"]).rework is True
+        assert parser.parse_args(["refetch-articles", "--no-rework"]).rework is False
+
+    def test_flag_unqueued_needs_who_and_why(self, db, capsys):
+        db(_Session())
+        assert cmd.handle_refetch_command(_args(flag_unqueued=True)) == 1
+        assert "refused" in capsys.readouterr().out
