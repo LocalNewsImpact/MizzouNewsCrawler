@@ -436,7 +436,11 @@ class TestHandleCleaningCommand:
 
         assert result == 0
         # Verify query was called with 'extracted' status
-        execute_call = mock_session.execute.call_args_list[0]
+        # The first statement is the empty-capture sweep, which takes no
+        # parameters; the selection is the first call that does.
+        execute_call = next(
+            c for c in mock_session.execute.call_args_list if len(c[0]) > 1
+        )
         params = execute_call[0][1]
         assert "status0" in params
         assert params["status0"] == "extracted"
@@ -461,7 +465,11 @@ class TestHandleCleaningCommand:
         result = cleaning.handle_cleaning_command(args)
 
         assert result == 0
-        execute_call = mock_session.execute.call_args_list[0]
+        # The first statement is the empty-capture sweep, which takes no
+        # parameters; the selection is the first call that does.
+        execute_call = next(
+            c for c in mock_session.execute.call_args_list if len(c[0]) > 1
+        )
         params = execute_call[0][1]
         assert params["limit"] == 100
 
@@ -515,8 +523,8 @@ class TestHandleCleaningCommand:
         result = cleaning.handle_cleaning_command(args)
 
         assert result == 0
-        # Should commit at 10, 20, and final
-        assert mock_session.commit.call_count == 3
+        # The empty-capture sweep, then 10, 20, and final
+        assert mock_session.commit.call_count == 4
 
     @patch("src.cli.commands.cleaning.BalancedBoundaryContentCleaner")
     @patch("src.cli.commands.cleaning.DatabaseManager")

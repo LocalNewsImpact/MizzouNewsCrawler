@@ -334,7 +334,10 @@ def test_backfill_with_rework_enriches_the_owed_ids_and_settles_them(
     candidate = Mock(id="a1", dataset_slug="mo")
     enrichment_env.owed.return_value = ["a1", "a2"]
     enrichment_env.by_ids.return_value = Mock(
-        candidates=[candidate], rejected={"a2": "already enriched"}
+        candidates=[candidate],
+        rejected={"a2": "already enriched"},
+        ended={},
+        exhausted=[],
     )
     enrichment_env.process.return_value = {
         "counts": {"a1": 1},
@@ -361,7 +364,9 @@ def test_backfill_with_an_ids_file_does_not_touch_the_rework_table(
 
     ids = tmp_path / "ids.txt"
     ids.write_text("# a comment\na9\n\n")
-    enrichment_env.by_ids.return_value = Mock(candidates=[], rejected={})
+    enrichment_env.by_ids.return_value = Mock(
+        candidates=[], rejected={}, ended={}, exhausted=[]
+    )
 
     assert (
         handle_enrichment_command(_backfill_args(rework=False, ids_file=str(ids))) == 0

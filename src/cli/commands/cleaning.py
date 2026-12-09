@@ -32,6 +32,33 @@ ARTICLE_UPDATE_SQL = text("""
 """)
 
 
+#: AN EMPTY CAPTURE HAS NOTHING TO CLEAN, AND WAITING DOES NOT FILL IT.
+#:
+#: Cleaning reads `raw` and skips a row without one, so an article fetched
+#: with no capture and no text stayed at `extracted` for good -- and a
+#: housekeeping rework row on it stayed open with it, because `settle`
+#: treats `extracted` as work still owed (`rework.AWAITING_CLEANING`). Every
+#: run then counted it as owed and started for it.
+#:
+#: It ends where extraction already puts "the page held no story":
+#: `no_story_text`, with the reason on the row. Only `extracted` rows with
+#: NEITHER column are touched: one with text but no capture was imported
+#: that way and is not empty.
+EMPTY_CAPTURE_SQL = text("""
+    UPDATE articles
+    SET status = 'no_story_text',
+        metadata = CAST(
+            COALESCE(CAST(metadata AS jsonb), '{}'::jsonb)
+            || jsonb_build_object('cleaning_refused', jsonb_build_object(
+                'from', 'extracted', 'reason', 'no capture and no text',
+                'at', now()::text))
+        AS json)
+    WHERE status = 'extracted'
+      AND coalesce(raw, '') = ''
+      AND coalesce(text, '') = ''
+""")
+
+
 def add_cleaning_parser(subparsers) -> argparse.ArgumentParser:
     """Add content cleaning command parser to CLI."""
     clean_parser = subparsers.add_parser(
@@ -79,6 +106,13 @@ def handle_cleaning_command(args) -> int:
 
     try:
         with db.get_session() as session:
+            if "extracted" in statuses:
+                ended = safe_session_execute(session, EMPTY_CAPTURE_SQL).rowcount or 0
+                session.commit()
+                if ended:
+                    print(
+                        f"📭 {ended} extracted article(s) with no capture -> no_story_text"
+                    )
             # Get articles needing cleaning
             status_placeholders = ", ".join(
                 [f":status{i}" for i in range(len(statuses))]
