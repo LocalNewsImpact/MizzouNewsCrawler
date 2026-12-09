@@ -9,6 +9,10 @@ metadata:
 spec:
   # Run daily at 2 AM UTC (adjust as needed)
   schedule: "0 2 * * *"
+  # Suspended in production (checked 2026-12-09). Declared here so an apply
+  # cannot resume it: the pipeline runs only when it is reactivated for one
+  # dataset, one project and a set time.
+  suspend: true
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3

@@ -8,6 +8,10 @@ metadata:
     type: pipeline
 spec:
   schedule: "0 */6 * * *"  # Every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
+  # Suspended in production (checked 2026-12-09). Declared here so an apply
+  # cannot resume it: the pipeline runs only when it is reactivated for one
+  # dataset, one project and a set time.
+  suspend: true
   timezone: "UTC"
   concurrencyPolicy: "Replace"  # Replace running pipeline with new one
   successfulJobsHistoryLimit: 5
