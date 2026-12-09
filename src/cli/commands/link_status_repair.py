@@ -142,45 +142,9 @@ def _params(**extra):
     }
 
 
-#: Links the host pause held before anything was fetched: 4,504 on
-#: 2026-12-08. Back to `article`, which is owed work again -- fetched by a
-#: housekeeping row or a reactivated pipeline, and only while the source is
-#: active, so a source that is still refusing stays held by its own pause.
-#: Asked for separately (`--release-unfetched`), not run by default.
-UNFETCHED_COUNT_SQL = text("""
-    SELECT count(*) FROM candidate_links cl
-     WHERE cl.status = 'paused'
-       AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.candidate_link_id = cl.id)
-    """)
-
-RELEASE_UNFETCHED_SQL = text("""
-    UPDATE candidate_links
-       SET status = 'article',
-           error_message = NULL
-     WHERE id IN (
-         SELECT cl.id FROM candidate_links cl
-          WHERE cl.status = 'paused'
-            AND NOT EXISTS (
-                SELECT 1 FROM articles a WHERE a.candidate_link_id = cl.id)
-          LIMIT :batch
-     )
-    """)
-
-
-def _release_unfetched(session, batch_size, dry_run) -> int:
-    total = int(session.execute(UNFETCHED_COUNT_SQL).scalar() or 0)
-    logger.info("  never fetched -> link article: %d", total)
-    if dry_run or not total:
-        return total
-    moved = 0
-    while moved < total:
-        result = session.execute(RELEASE_UNFETCHED_SQL, {"batch": batch_size})
-        if not result.rowcount:
-            break
-        moved += result.rowcount
-        session.commit()
-        logger.info("  ... %d of %d", moved, total)
-    return moved
+#: Links the host pause held before anything was fetched (4,504 on
+#: 2026-12-08) are NOT released here: the user decided 2026-12-09 that they
+#: expire, which `expire-links` does (`src.pipeline.link_expiry`).
 
 
 def add_link_status_repair_parser(subparsers) -> argparse.ArgumentParser:
@@ -193,11 +157,6 @@ def add_link_status_repair_parser(subparsers) -> argparse.ArgumentParser:
         type=int,
         default=2000,
         help="Rows per statement (default: 2000)",
-    )
-    parser.add_argument(
-        "--release-unfetched",
-        action="store_true",
-        help="Also put paused links with no article back to 'article'",
     )
     parser.add_argument(
         "--dry-run",
@@ -252,15 +211,8 @@ def handle_link_status_repair_command(args) -> int:
             session, batch_size=args.batch_size, dry_run=args.dry_run
         )
 
-        released = 0
-        if getattr(args, "release_unfetched", False) is True:
-            logger.info("Never fetched, link is owed again:")
-            released = _release_unfetched(session, args.batch_size, args.dry_run)
-
     suffix = " (dry run)" if args.dry_run else ""
     for (was, target), count in sorted(before.items(), key=lambda kv: -kv[1]):
         print(f"{was} -> {target}: {count}{suffix}")
     print(f"repaired: {moved}{suffix}")
-    if getattr(args, "release_unfetched", False) is True:
-        print(f"unfetched -> article: {released}{suffix}")
     return 0

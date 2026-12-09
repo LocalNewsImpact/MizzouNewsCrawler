@@ -25,12 +25,8 @@ from sqlalchemy import create_engine, text
 from src.cli.commands.byline_call_letters_repair import FIND_SQL as CALL_FIND_SQL
 from src.cli.commands.byline_call_letters_repair import REPAIR_SQL as CALL_REPAIR_SQL
 from src.cli.commands.byline_surname_repair import FIND_SQL, REPAIR_SQL
-from src.cli.commands.link_status_repair import (
-    COUNT_SQL,
-    RELEASE_UNFETCHED_SQL,
-)
+from src.cli.commands.link_status_repair import COUNT_SQL
 from src.cli.commands.link_status_repair import REPAIR_SQL as LINK_REPAIR_SQL
-from src.cli.commands.link_status_repair import UNFETCHED_COUNT_SQL
 from src.cli.commands.link_status_repair import _params as link_params
 from src.cli.commands.rot47_body_repair import FIND_SQL as ROT47_FIND_SQL
 from src.cli.commands.rot47_body_repair import REPAIR_SQL as ROT47_REPAIR_SQL
@@ -90,8 +86,6 @@ STATEMENTS = [
     ),
     ("link count", COUNT_SQL, link_params()),
     ("link repair", LINK_REPAIR_SQL, link_params(batch=1)),
-    ("unfetched count", UNFETCHED_COUNT_SQL, {}),
-    ("unfetched release", RELEASE_UNFETCHED_SQL, {"batch": 1}),
     ("wire resolve", WIRE_RESOLVE_SQL, {}),
     ("wire find", WIRE_FIND_SQL, {"needle": '%"komu.com"%', "batch": 1}),
     (

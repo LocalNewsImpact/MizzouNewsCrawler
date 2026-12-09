@@ -223,26 +223,6 @@ def test_a_paused_link_with_a_cleaned_story_says_extracted(db):
         assert _status(s, "rp-p1")[0] == "extracted"
 
 
-def test_a_paused_link_never_fetched_is_owed_again(db):
-    from src.cli.commands.link_status_repair import RELEASE_UNFETCHED_SQL
-
-    with db() as s:
-        _link(s, "rp-p2", status="paused")
-        s.execute(
-            sa.text(
-                "UPDATE candidate_links SET error_message = "
-                "'Auto-paused: multiple HTTP 403 responses' WHERE id = 'rp-p2'"
-            )
-        )
-        s.commit()
-        s.execute(RELEASE_UNFETCHED_SQL, {"batch": 100000})
-        s.commit()
-        status, why = _status(s, "rp-p2")
-
-    assert status == "article"
-    assert why is None
-
-
 # --- a challenge found at cleaning is fetched again --------------------------
 
 

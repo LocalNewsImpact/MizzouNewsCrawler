@@ -123,13 +123,14 @@ spec:
         continueOn:
           failed: true
 
-    # 0a. Expire links still at `discovered` 30 days after discovery.
+    # 0a. Expire records nobody processed within 30 days of discovery.
     #
-    # Rule, 2026-12-08: a link not processed within 30 days of discovery
-    # expires. Verification is a pipeline stage and the pipeline is suspended,
-    # so a `discovered` link otherwise waits for a reactivation that may not
-    # come. A link with an open rework row is owed and is left alone. Before
-    # the gate, like the steps above: it owes nothing to rework.
+    # Rules, 2026-12-08/09: a link at `discovered`, a never-fetched link and an
+    # empty story left at `paused` by the old host pause expire 30 days after
+    # discovery. The pipeline is suspended, so they otherwise wait for a
+    # reactivation that may not come. Left alone: a record with an open rework
+    # row (owed), and anything of a source that is paused now. Before the
+    # gate, like the steps above: it owes nothing to rework.
     - - name: expire-links
         template: expire-links-step
         continueOn:
@@ -142,7 +143,6 @@ spec:
     # saying `wire`, `article` or `paused` behind it (about 5,500 on
     # 2026-12-08). Writes link statuses only, never a story, and skips a link
     # with an open rework row. Before the gate: it owes nothing to rework.
-    # `--release-unfetched` is NOT passed; that is a decision, not upkeep.
     - - name: repair-link-status
         template: repair-link-status-step
         continueOn:

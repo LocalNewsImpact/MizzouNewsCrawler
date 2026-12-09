@@ -55,8 +55,8 @@ def test_every_disagreement_in_the_review_is_in_scope():
 
 
 def test_only_links_with_a_story_are_read():
-    """A link with no story may really be held, or owed: that is
-    `--release-unfetched`, asked for by name."""
+    """A link with no story is not this module's: it is owed, held by its
+    source, or ended by `expire-links` 30 days after discovery."""
     for statement in (str(repair.COUNT_SQL), str(repair.REPAIR_SQL)):
         assert "JOIN articles a ON a.candidate_link_id = cl.id" in statement
 

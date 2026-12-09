@@ -1,4 +1,4 @@
-"""`expire-links`: end the links nobody processed within 30 days of discovery.
+"""`expire-links`: end the records nobody processed within 30 days of discovery.
 
 See `src/pipeline/link_expiry.py` for the rule and what is left alone.
 """
@@ -6,7 +6,7 @@ See `src/pipeline/link_expiry.py` for the rule and what is left alone.
 import argparse
 import logging
 
-from src.pipeline.link_expiry import DAYS, expire_discovered
+from src.pipeline.link_expiry import DAYS, expire
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 def add_expire_links_parser(subparsers) -> argparse.ArgumentParser:
     parser = subparsers.add_parser(
         "expire-links",
-        help=f"Expire links still at 'discovered' {DAYS} days after discovery",
+        help=f"Expire records left unprocessed {DAYS} days after discovery",
     )
     parser.add_argument(
         "--days",
@@ -36,7 +36,10 @@ def handle_expire_links_command(args) -> int:
 
     db = DatabaseManager()
     with db.get_session() as session:
-        count = expire_discovered(session, days=args.days, dry_run=args.dry_run)
+        done = expire(session, days=args.days, dry_run=args.dry_run)
     suffix = " (dry run)" if args.dry_run else ""
-    print(f"expired: {count} links discovered over {args.days} days ago{suffix}")
+    print(f"discovered links expired:  {done.discovered}{suffix}")
+    print(f"paused links expired:      {done.paused_links}{suffix}")
+    print(f"paused empty stories expired: {done.paused_stories}{suffix}")
+    print(f"total: {done.total}, discovered over {args.days} days ago{suffix}")
     return 0
