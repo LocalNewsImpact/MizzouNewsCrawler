@@ -14,9 +14,11 @@ fetched when 8,407 were, and any per-stage tally drawn from
 
 HOW THEY GOT THIS WAY
 ---------------------
-A 403 wall pauses a host, not a link: `PAUSE_CANDIDATE_LINKS_SQL` sets
+A 403 wall paused a host, not a link: `PAUSE_CANDIDATE_LINKS_SQL` set
 every link on the host to `paused`, including the ones already extracted
-weeks earlier. 13,540 carry "Re-paused: already extracted (has article
+weeks earlier. Since 2026-12-09 a refusal pauses the SOURCE instead
+(`extraction.PAUSE_SOURCE_SQL`) and no link is written; this repairs the
+links the old statement left. 13,540 carry "Re-paused: already extracted (has article
 text)", which says exactly this, and 7,360 more carry no message at all.
 Pausing a host is right; leaving the finished links pretending to be
 held is the part that was never cleaned up.
@@ -46,10 +48,11 @@ from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 
-#: An article that finished. The link says how far the work got, and the
-#: work got all the way, so the link says `extracted` and the article
-#: keeps the detail.
-FINISHED = ("enriched", "labeled", "enrichment_skipped")
+#: An article that was fetched. The link says how far ITS work got -- the
+#: fetch -- so it says `extracted` and the article keeps the detail. A story
+#: still at `cleaned` or `extracted` counts: 117 `paused` links held a
+#: `cleaned` story on 2026-12-08, and the link is not what holds it.
+FINISHED = ("enriched", "labeled", "enrichment_skipped", "cleaned", "extracted")
 FINISHED_LINK_STATUS = "extracted"
 
 #: An article the pipeline judged. The link repeats the verdict, which is
@@ -84,6 +87,47 @@ REPAIR_SQL = text("""
     """)
 
 
+#: Links the host pause held before anything was fetched: 4,504 on
+#: 2026-12-08. Back to `article`, which is owed work again -- fetched by a
+#: housekeeping row or a reactivated pipeline, and only while the source is
+#: active, so a source that is still refusing stays held by its own pause.
+#: Asked for separately (`--release-unfetched`), not run by default.
+UNFETCHED_COUNT_SQL = text("""
+    SELECT count(*) FROM candidate_links cl
+     WHERE cl.status = 'paused'
+       AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.candidate_link_id = cl.id)
+    """)
+
+RELEASE_UNFETCHED_SQL = text("""
+    UPDATE candidate_links
+       SET status = 'article',
+           error_message = NULL
+     WHERE id IN (
+         SELECT cl.id FROM candidate_links cl
+          WHERE cl.status = 'paused'
+            AND NOT EXISTS (
+                SELECT 1 FROM articles a WHERE a.candidate_link_id = cl.id)
+          LIMIT :batch
+     )
+    """)
+
+
+def _release_unfetched(session, batch_size, dry_run) -> int:
+    total = int(session.execute(UNFETCHED_COUNT_SQL).scalar() or 0)
+    logger.info("  never fetched -> link article: %d", total)
+    if dry_run or not total:
+        return total
+    moved = 0
+    while moved < total:
+        result = session.execute(RELEASE_UNFETCHED_SQL, {"batch": batch_size})
+        if not result.rowcount:
+            break
+        moved += result.rowcount
+        session.commit()
+        logger.info("  ... %d of %d", moved, total)
+    return moved
+
+
 def add_link_status_repair_parser(subparsers) -> argparse.ArgumentParser:
     parser = subparsers.add_parser(
         "repair-link-status",
@@ -94,6 +138,11 @@ def add_link_status_repair_parser(subparsers) -> argparse.ArgumentParser:
         type=int,
         default=2000,
         help="Rows per statement (default: 2000)",
+    )
+    parser.add_argument(
+        "--release-unfetched",
+        action="store_true",
+        help="Also put paused links with no article back to 'article'",
     )
     parser.add_argument(
         "--dry-run",
@@ -162,8 +211,15 @@ def handle_link_status_repair_command(args) -> int:
             )
             verdicts += moved
 
+        released = 0
+        if getattr(args, "release_unfetched", False) is True:
+            logger.info("Never fetched, link is owed again:")
+            released = _release_unfetched(session, args.batch_size, args.dry_run)
+
     suffix = " (dry run)" if args.dry_run else ""
     print(f"finished -> extracted: {finished}{suffix}")
     print(f"verdict  -> verdict:   {verdicts}{suffix}")
-    print(f"total:                 {finished + verdicts}{suffix}")
+    if getattr(args, "release_unfetched", False) is True:
+        print(f"unfetched -> article:  {released}{suffix}")
+    print(f"total:                 {finished + verdicts + released}{suffix}")
     return 0
