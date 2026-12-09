@@ -230,3 +230,29 @@ def test_a_link_left_at_verification_uncertain_expires(db):
         expire(s)
         assert _link_status(s, "px-u1")[0] == "expired"
         assert _link_status(s, "px-u2")[0] == "verification_uncertain"
+
+
+def test_the_story_expiry_runs_through_the_production_driver(db):
+    """Production reaches Postgres through pg8000, which sends values as
+    parameters; psycopg2 inlines them. `jsonb_build_object` takes any type,
+    so an untyped parameter inside it failed every production run with
+    "could not determine data type of parameter $2" (42P18) while this
+    suite passed. Run once through pg8000 so the two cannot differ."""
+    pytest.importorskip("pg8000")
+    from sqlalchemy.engine import make_url
+
+    from src.pipeline.link_expiry import expire
+
+    with db() as s:
+        _link(s, "px-p8", status="paused", age=40)
+        _story(s, "px-a8p", "px-p8")
+        s.commit()
+
+    url = make_url(_pg_url()).set(drivername="postgresql+pg8000")
+    engine = sa.create_engine(url)
+    try:
+        with sessionmaker(bind=engine)() as s:
+            expire(s)
+            assert _story_row(s, "px-a8p")[0] == "expired"
+    finally:
+        engine.dispose()
