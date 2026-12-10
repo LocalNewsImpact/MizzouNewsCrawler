@@ -313,6 +313,17 @@ def articles_in(session, statuses) -> list[str]:
     article the fetch produces is the record the remaining stages act on.
     That inheritance is what lets one run carry a record from fetch to
     enrichment without any stage writing a row.
+
+    NEVER WHILE ITS LINK AWAITS A FETCH. A rewound link (`refetch`) says
+    the stored body is not the story, and the fetch is about to replace
+    it. On 2026-12-10, 187 stories at `labeled` were rewound; the enrich
+    step runs beside the fetch steps, read `labeled`, found the inherited
+    flag and judged the old bodies before any page was fetched: 141 login
+    walls were exported unenriched as paywall stubs, and 21 browser
+    timeout pages were enriched as local news. Where the fetch then got
+    nothing better, that result stayed. The article waits; the fetch
+    replaces the body and the stage after it takes the article, or the
+    rewind is given up, the link leaves `refetch`, and it is taken then.
     """
     wanted = list(statuses)
     if not wanted:
@@ -320,7 +331,11 @@ def articles_in(session, statuses) -> list[str]:
     rows = session.execute(
         text(
             "SELECT DISTINCT a.id FROM articles a "
-            "WHERE a.status = ANY(:statuses) AND EXISTS ("
+            "WHERE a.status = ANY(:statuses) "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM candidate_links cl "
+            "  WHERE cl.id = a.candidate_link_id AND cl.status = :refetch"
+            ") AND EXISTS ("
             "  SELECT 1 FROM pipeline_rework r WHERE r.done_at IS NULL AND ("
             "    (r.record_type = 'article' AND r.record_id = a.id)"
             "    OR (r.record_type = 'candidate_link' "
@@ -328,7 +343,7 @@ def articles_in(session, statuses) -> list[str]:
             "  )"
             ")"
         ),
-        {"statuses": wanted},
+        {"statuses": wanted, "refetch": REFETCH},
     ).fetchall()
     return [r[0] for r in rows]
 
