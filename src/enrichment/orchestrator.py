@@ -160,6 +160,12 @@ def enrich_article(
             boilerplate_score(walled) >= HEURISTIC_REJECT
             and BOILERPLATE_SKIP_REASON not in answered
         ):
+            # A person ruled it a story: the boilerplate is a finding about
+            # the content, not a second answer to "is it a story". It ends
+            # exported and unenriched with the reason, the way a paywall
+            # teaser does -- never a hold that re-asks the question.
+            if article.ruled_a_story:
+                return outcome("enrichment_skipped", BOILERPLATE_SKIP_REASON)
             return outcome("not_article", BOILERPLATE_SKIP_REASON)
         # The same finding the paid gate would return, reached for free. A
         # decisive wall settles it on its own; a weaker prompt settles it
@@ -178,6 +184,10 @@ def enrich_article(
         if verdict == "paywall" and (
             paywall_answered or long_partial_story(article.content)
         ):
+            verdict = "news"
+        # "Not news" is the gate asking "is it a story" again. A person has
+        # answered that; the model does not get a second say.
+        if verdict == "not_news" and article.ruled_a_story:
             verdict = "news"
         if (
             verdict in _GATE_VERDICT_STATUS

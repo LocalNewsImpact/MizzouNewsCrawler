@@ -589,3 +589,91 @@ def give_up(session: Session, link_ids: list[str], *, outcome: str) -> int:
         _RESTORE_LINK_BY_LINK, {"refetch": REFETCH, "link_ids": list(link_ids)}
     )
     return getattr(result, "rowcount", 0)
+
+
+#: The outcome a re-fetch ends with when the page it got is no better than the
+#: body already stored. Written on the article (`metadata.refetch.outcome`)
+#: and on the rework row, which is what the console's Sent back page reads.
+NO_IMPROVEMENT = "no_improvement"
+
+#: A capture extraction itself filed as holding no story. A re-fetch that
+#: lands on one of these has not improved on a stored body at least as long.
+_NO_STORY_CAPTURES = frozenset({NO_STORY_TEXT, "not_article", "paywall"})
+
+
+def no_better(
+    *,
+    stored_text: str | None,
+    stored_hash: str | None,
+    new_text: str | None,
+    new_hash: str | None,
+    new_status: str,
+) -> bool:
+    """Whether a re-fetched capture fails to improve on the stored body.
+
+    Rule, 2026-12-09: "A refetch that results in no improvement to the
+    collection means the story keeps its prior status and we will not keep
+    reviewing it manually." Two ways a capture is no better:
+
+    - the same body: the cleaned text hashes the same as the stored one;
+    - no story where one was stored: extraction filed the new capture as
+      holding no story text (furniture, a wall), and the stored body is at
+      least as long.
+
+    Anything else replaces the stored body, as a re-fetch always did: a
+    capture extraction accepts as a story is the thing a person asked for.
+    """
+    stored = (stored_text or "").strip()
+    new = (new_text or "").strip()
+    if not stored:
+        return False
+    if new_hash and stored_hash and new_hash == stored_hash:
+        return True
+    if new == stored:
+        return True
+    return new_status in _NO_STORY_CAPTURES and len(new) <= len(stored)
+
+
+_KEEP_PRIOR_ARTICLE = text("""
+    UPDATE articles a
+       SET metadata = jsonb_set(
+             jsonb_set(
+               coalesce(a.metadata::jsonb, '{}'::jsonb),
+               '{refetch,outcome}', to_jsonb(CAST(:outcome AS text)), true),
+             '{refetch,completed_at}', to_jsonb(CAST(:at AS text)), true)::json
+     WHERE a.candidate_link_id = ANY(:link_ids)
+""")
+
+_CLOSE_LINK_REWORK = text("""
+    UPDATE pipeline_rework SET done_at = now(), outcome = :outcome
+     WHERE done_at IS NULL AND record_type = 'candidate_link'
+       AND record_id = ANY(:link_ids)
+""")
+
+
+def keep_prior(session: Session, link_ids: list[str]) -> int:
+    """A re-fetch got nothing better: keep the record exactly as it was.
+
+    The stored body, title, byline, date and STATUS stay; the article
+    records `no_improvement` under `metadata.refetch.outcome`; the link gets
+    back the status it had before the rewind; and the rework row closes
+    with `no_improvement`, so nothing asks for the fetch again and the
+    console's Sent back page says what happened.
+    """
+    if not link_ids:
+        return 0
+    result = session.execute(
+        _KEEP_PRIOR_ARTICLE,
+        {
+            "outcome": NO_IMPROVEMENT,
+            "at": datetime.now(timezone.utc).isoformat(),
+            "link_ids": list(link_ids),
+        },
+    )
+    session.execute(
+        _RESTORE_LINK_BY_LINK, {"refetch": REFETCH, "link_ids": list(link_ids)}
+    )
+    session.execute(
+        _CLOSE_LINK_REWORK, {"outcome": NO_IMPROVEMENT, "link_ids": list(link_ids)}
+    )
+    return getattr(result, "rowcount", 0)

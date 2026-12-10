@@ -208,6 +208,7 @@ def _rows_to_articles(rows) -> list[ArticleInput]:
             publication_city=r.publication_city,
             publication_state=getattr(r, "publication_state", None),
             answered=hold.answered_claims(_as_dict(getattr(r, "metadata", None))),
+            ruled_a_story=hold.ruled_a_story(_as_dict(getattr(r, "metadata", None))),
             capture=getattr(r, "raw", None),
             attempts=int(getattr(r, "enrichment_attempts", 0) or 0),
         )
@@ -313,6 +314,7 @@ def select_by_ids(session: Session, ids: list[str], max_attempts: int) -> ListRe
             # the answer: the record is held, released by a
             # reviewer, and held again by the next run.
             answered=hold.answered_claims(_as_dict(getattr(row, "metadata", None))),
+            ruled_a_story=hold.ruled_a_story(_as_dict(getattr(row, "metadata", None))),
             capture=row.raw,
             attempts=int(row.enrichment_attempts or 0),
         )
