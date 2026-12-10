@@ -92,6 +92,27 @@ _STATUS_FOR_OUTCOME = {
     INSUFFICIENT_CONTENT: NO_STORY_TEXT,
 }
 
+
+def _with_refetch(alias: str = "a") -> str:
+    """`metadata` as jsonb with a `refetch` object present.
+
+    `jsonb_set` with a nested path does nothing when the parent key is
+    missing: `'{refetch,outcome}'` on a row with no `refetch` returns the row
+    unchanged, `create_missing` or not. A link put back at `refetch` by the
+    console's reconcile carries no rewind note on its article, so every
+    nested write below was silently dropped: on 2026-12-10 two no-better
+    re-fetches ("Burn Ban In Effect", "Route 153 in Dunklin and Pemiscot
+    Counties") kept their records with no `no_improvement` on them, and the
+    St. Louis Jewish Light link's tries were never counted on the article.
+    """
+    m = f"coalesce({alias}.metadata::jsonb, '{{}}'::jsonb)"
+    return (
+        f"jsonb_set({m}, '{{refetch}}', "
+        f"CASE WHEN jsonb_typeof({m} -> 'refetch') = 'object' "
+        f"THEN {m} -> 'refetch' ELSE '{{}}'::jsonb END, true)"
+    )
+
+
 _ARTICLES_TO_MARK = text("""
     SELECT a.id, a.candidate_link_id, cl.status AS link_status, a.url,
            a.raw_gcs_path,
@@ -159,11 +180,11 @@ _MARKED = text("""
 
 #: One try per batch that selects the link. `RETURNING` reads the value AFTER
 #: the update, so the caller sees the count this try made.
-_SPEND_ATTEMPT = text("""
+_SPEND_ATTEMPT = text(f"""
     UPDATE articles a
        SET metadata = jsonb_set(
-             coalesce(a.metadata::jsonb, '{}'::jsonb),
-             '{refetch,attempts}',
+             {_with_refetch()},
+             '{{refetch,attempts}}',
              to_jsonb(coalesce((a.metadata::jsonb -> 'refetch' ->> 'attempts')::int, 0) + 1),
              true)::json
       FROM candidate_links cl
@@ -174,11 +195,11 @@ _SPEND_ATTEMPT = text("""
 """)
 
 #: The try `_SPEND_ATTEMPT` took, given back. Never below zero.
-_REFUND_ATTEMPT = text("""
+_REFUND_ATTEMPT = text(f"""
     UPDATE articles a
        SET metadata = jsonb_set(
-             coalesce(a.metadata::jsonb, '{}'::jsonb),
-             '{refetch,attempts}',
+             {_with_refetch()},
+             '{{refetch,attempts}}',
              to_jsonb(greatest(
                coalesce((a.metadata::jsonb -> 'refetch' ->> 'attempts')::int, 0) - 1,
                0)),
@@ -208,6 +229,15 @@ _REFUND_ATTEMPT = text("""
 #:
 #: The outcome is still recorded under `metadata.refetch`, so "this was tried
 #: and the page is gone" is on the row either way.
+#:
+#: `paused` is here because a review ruled on it: a reviewer set the story
+#: aside and asked for the page again. Rule, 2026-12-09: "A refetch that
+#: results in no improvement to the collection means the story keeps its
+#: prior status." A fetch that fails three times is no improvement. On
+#: 2026-12-10 the St. Louis Jewish Light story, paused with a 445-character
+#: body, was filed under `fetch_failed` after three failed tries. The rework
+#: row's `failed_max_attempts` is unchanged: that is what puts the row on the
+#: console's Sent back list, where a person retries or cancels it.
 KEPT_ON_GIVE_UP: tuple[str, ...] = (
     "enriched",
     "enrichment_skipped",
@@ -216,9 +246,10 @@ KEPT_ON_GIVE_UP: tuple[str, ...] = (
     "local",
     "curated_out",
     "out_of_scope",
+    "paused",
 )
 
-_GIVE_UP_ARTICLE = text("""
+_GIVE_UP_ARTICLE = text(f"""
     UPDATE articles a
        SET status = CASE WHEN a.status = ANY(:kept)
                               AND length(btrim(coalesce(a.text, ''))) > 0
@@ -226,9 +257,9 @@ _GIVE_UP_ARTICLE = text("""
                          ELSE :status END,
            metadata = jsonb_set(
              jsonb_set(
-               coalesce(a.metadata::jsonb, '{}'::jsonb),
-               '{refetch,outcome}', to_jsonb(CAST(:outcome AS text)), true),
-             '{refetch,last_error}',
+               {_with_refetch()},
+               '{{refetch,outcome}}', to_jsonb(CAST(:outcome AS text)), true),
+             '{{refetch,last_error}}',
              to_jsonb(coalesce(
                (SELECT cl.error_message FROM candidate_links cl
                  WHERE cl.id = a.candidate_link_id), '')),
@@ -634,13 +665,13 @@ def no_better(
     return new_status in _NO_STORY_CAPTURES and len(new) <= len(stored)
 
 
-_KEEP_PRIOR_ARTICLE = text("""
+_KEEP_PRIOR_ARTICLE = text(f"""
     UPDATE articles a
        SET metadata = jsonb_set(
              jsonb_set(
-               coalesce(a.metadata::jsonb, '{}'::jsonb),
-               '{refetch,outcome}', to_jsonb(CAST(:outcome AS text)), true),
-             '{refetch,completed_at}', to_jsonb(CAST(:at AS text)), true)::json
+               {_with_refetch()},
+               '{{refetch,outcome}}', to_jsonb(CAST(:outcome AS text)), true),
+             '{{refetch,completed_at}}', to_jsonb(CAST(:at AS text)), true)::json
      WHERE a.candidate_link_id = ANY(:link_ids)
 """)
 

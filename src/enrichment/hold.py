@@ -76,6 +76,10 @@ def should_hold(status: str) -> bool:
 #: The one decision that confirms the gate rather than overruling it.
 CONFIRMED = "accept"
 
+#: The decision that says a claim is wrong. On a not-a-story claim it says
+#: the record IS a story (`ruled_a_story`).
+REJECTED = "reject"
+
 
 #: Claims only the content gate raises. A person's answer to one of these is
 #: an answer to the gate, whichever queue page recorded it.
@@ -161,15 +165,22 @@ def ruled_a_story(metadata: dict | None) -> bool:
 
     The latest decision wins, by its time: an accept of a not-a-story claim
     made after a restore is the person changing their mind.
+
+    A `reject` of a not-a-story claim is a story ruling too: rejecting
+    "this is not an article" says it is one. "Notice of Election - April
+    2026" was ruled that way in the extraction queue on 2026-09-06, sent
+    back to be fetched again, and held by the gate on `not_news_gate` on
+    2026-12-10 -- the verbs above did not include `reject`.
     """
     latest_at, ruled = "", False
     for record in _contract.decisions(metadata).values():
         if not isinstance(record, dict):
             continue
         verb = record.get("decision")
-        if verb in STORY_RULINGS:
+        not_a_story_claim = record.get("claim") in NOT_A_STORY_CLAIMS
+        if verb in STORY_RULINGS or (verb == REJECTED and not_a_story_claim):
             says = True
-        elif verb == CONFIRMED and record.get("claim") in NOT_A_STORY_CLAIMS:
+        elif verb == CONFIRMED and not_a_story_claim:
             says = False
         else:
             continue
