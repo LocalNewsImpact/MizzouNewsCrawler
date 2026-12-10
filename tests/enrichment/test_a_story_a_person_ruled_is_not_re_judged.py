@@ -99,6 +99,48 @@ def test_an_accept_of_another_claim_says_nothing_about_it():
     assert hold.ruled_a_story(meta)
 
 
+# "Notice of Election - April 2026": the extraction queue rejected
+# `not_article` -- "it is an article" -- and nothing else.
+REJECTED_NOT_ARTICLE = _decisions(
+    ("not_article", "reject", "2026-09-06T16:51:10+00:00"),
+)
+
+
+def test_a_reject_of_not_a_story_is_a_story_ruling():
+    assert hold.ruled_a_story(REJECTED_NOT_ARTICLE)
+    for claim in hold.NOT_A_STORY_CLAIMS:
+        assert hold.ruled_a_story(
+            _decisions((claim, "reject", "2026-09-06T00:00:00+00:00"))
+        )
+
+
+def test_a_reject_of_another_claim_is_not_a_story_ruling():
+    """Rejecting "this is wire" says where the story came from, not that
+    there is one."""
+    assert not hold.ruled_a_story(
+        _decisions(("wire", "reject", "2026-09-08T00:00:00+00:00"))
+    )
+
+
+def test_a_later_accept_still_overrules_a_reject():
+    meta = _decisions(
+        ("not_article", "reject", "2026-09-06T00:00:00+00:00"),
+        ("not_news_gate", "accept", "2026-12-11T00:00:00+00:00"),
+    )
+    assert not hold.ruled_a_story(meta)
+
+
+def test_the_gate_does_not_hold_a_story_whose_not_article_was_rejected():
+    result, stub = run(
+        FULL,
+        article=_input(STORY, REJECTED_NOT_ARTICLE),
+        content_gate=ok("content_gate", {"verdict": "not_news", "reason": ""}),
+    )
+    assert result.status == "enriched"
+    assert not hold.should_hold(result.status)
+    assert "places" in stub.calls
+
+
 def test_boilerplate_on_a_ruled_story_ends_exported_with_the_reason():
     result, stub = run(FULL, article=_input(JUNK, SENT_BACK))
     assert result.status == "enrichment_skipped"

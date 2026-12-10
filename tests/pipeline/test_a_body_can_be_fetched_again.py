@@ -527,6 +527,24 @@ class TestGivingUpKeepsWhatWasUsable:
         ):
             assert cause not in refetch.KEPT_ON_GIVE_UP
 
+    def test_a_paused_story_keeps_its_status(self):
+        """Rule, 2026-12-09: a refetch with no improvement keeps the prior
+        status. A paused story whose re-fetch failed three times was filed
+        under `fetch_failed` on 2026-12-10 (St. Louis Jewish Light)."""
+        assert "paused" in refetch.KEPT_ON_GIVE_UP
+
+    def test_every_nested_refetch_write_creates_the_refetch_object(self):
+        """A nested `jsonb_set` is a no-op when the parent key is missing,
+        and a link the console sent back carries no `refetch` note."""
+        for statement in (
+            refetch._GIVE_UP_ARTICLE,
+            refetch._KEEP_PRIOR_ARTICLE,
+            refetch._SPEND_ATTEMPT,
+            refetch._REFUND_ATTEMPT,
+        ):
+            flat = " ".join(str(statement).split())
+            assert "'{refetch}', CASE WHEN jsonb_typeof(" in flat, statement
+
     def test_giving_up_passes_them(self):
         session = _Session()
         refetch.give_up(session, ["l1"], outcome="404")
