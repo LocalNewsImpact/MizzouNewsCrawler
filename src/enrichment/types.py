@@ -23,6 +23,11 @@ class ArticleInput:
     #: overruled is not made again, or the record would be held, released,
     #: and held again by the next run -- a loop with a person in it.
     answered: frozenset = frozenset()
+    #: A person's latest word on this article is that it is a story
+    #: (`hold.ruled_a_story`). The gate then asks neither "is it a story"
+    #: nor "is it news"; thin content ends at `enrichment_skipped` with the
+    #: reason, never at a hold.
+    ruled_a_story: bool = False
     #: The unprocessed capture (`articles.raw`), read only by the free paywall
     #: pre-check: its wall phrases and story-length threshold were measured
     #: against the capture, and cleaning removes the very furniture it looks

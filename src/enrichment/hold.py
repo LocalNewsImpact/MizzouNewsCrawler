@@ -133,6 +133,52 @@ def answered_claims(metadata: dict | None) -> frozenset[str]:
     return frozenset(found)
 
 
+#: The verbs by which a person says "this is a story": put it back, or fetch
+#: it again because the capture is wrong. Recorded at any stage.
+STORY_RULINGS = frozenset({"restore", "fetch_again", "fetch_logged_in"})
+
+#: The claims an `accept` of which says "this is NOT a story". A later accept
+#: of one of these outranks an earlier story ruling; an accept of anything
+#: else (a wire call, a paywall skip) says nothing about whether it is one.
+NOT_A_STORY_CLAIMS = frozenset({"not_article", "not_news_gate", "boilerplate_dump"})
+
+
+def ruled_a_story(metadata: dict | None) -> bool:
+    """Whether a person's latest word on this record is that it is a story.
+
+    Rule, 2026-12-09: "Why would an automated gate hold a story we labeled
+    as a story. If the content is lacking that is a new/different judgment
+    than the admin ruling it is a story." Once this is true no gate asks
+    "is it a story" or "is it news" again, at any stage; what the content
+    lacks is written as a content finding (`enrichment_skipped` with the
+    reason), never as a hold.
+
+    Six Mizzou March stories sat at `in_review` in no queue on 2026-12-09:
+    three restored as stories in the extraction queue and held again by the
+    gate, three sent back to be fetched again and held again on the new
+    capture's boilerplate score. `answered_claims` did not see either --
+    it reads one claim at a time, and these rulings were made on others.
+
+    The latest decision wins, by its time: an accept of a not-a-story claim
+    made after a restore is the person changing their mind.
+    """
+    latest_at, ruled = "", False
+    for record in _contract.decisions(metadata).values():
+        if not isinstance(record, dict):
+            continue
+        verb = record.get("decision")
+        if verb in STORY_RULINGS:
+            says = True
+        elif verb == CONFIRMED and record.get("claim") in NOT_A_STORY_CLAIMS:
+            says = False
+        else:
+            continue
+        at = str(record.get("at") or "")
+        if at >= latest_at:
+            latest_at, ruled = at, says
+    return ruled
+
+
 def hold(metadata: dict | None, claim: str, exclusion: str) -> tuple[str, dict]:
     """The status and metadata to write instead of the exclusion.
 
