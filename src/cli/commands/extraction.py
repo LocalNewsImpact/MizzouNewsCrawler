@@ -874,8 +874,11 @@ def _replay_capture(session, link_id: str, url: str) -> _Replay | None:
 
 
 #: The article a rewound link already has. Its id is what must survive.
+#: Its body and hash are read too: a re-fetch that is no better than the
+#: stored body keeps it (`refetch.no_better`).
 ARTICLE_FOR_LINK_SQL = text(
-    "SELECT id FROM articles WHERE candidate_link_id = :candidate_link_id"
+    "SELECT id, text, text_hash FROM articles "
+    "WHERE candidate_link_id = :candidate_link_id"
 )
 
 #: THE ANCHOR THE FILTERS BELOW ARE INJECTED AFTER.
@@ -887,7 +890,12 @@ ARTICLE_FOR_LINK_SQL = text(
 #: every dataset. Held here so there is one spelling, and asserted at use.
 #: Imported rather than spelled again: the rewind writes this status and the
 #: selectors read it, and two spellings of it would be two behaviours.
-from src.pipeline.refetch import NO_STORY_TEXT, REFETCH  # noqa: E402
+from src.pipeline.refetch import (  # noqa: E402
+    NO_STORY_TEXT,
+    REFETCH,
+    keep_prior,
+    no_better,
+)
 
 LINK_STATUS_CLAUSE = f"WHERE cl.status IN ('article', '{REFETCH}')"
 
@@ -3340,6 +3348,29 @@ def _process_batch(
                         )
                         row = existing.first() if existing is not None else None
                         existing_id = row[0] if row else None
+                    # A RE-FETCH NO BETTER THAN WHAT IS STORED CHANGES NOTHING.
+                    #
+                    # Rule, 2026-12-09: the story keeps its prior status, is
+                    # not reviewed again, and the Sent back page says so. The
+                    # replacement below used to run whatever came back: three
+                    # Mizzou March stories sent back for boilerplate on 12-08
+                    # got the same boilerplate, and were held for review again.
+                    if existing_id and no_better(
+                        stored_text=row[1],
+                        stored_hash=row[2],
+                        new_text=cleaned_text,
+                        new_hash=text_hash,
+                        new_status=article_status,
+                    ):
+                        keep_prior(session, [str(url_id)])
+                        _commit_with_retry(session)
+                        logger.info(
+                            "refetch: %s is no better than the stored body of %s; "
+                            "kept as it was",
+                            article_url,
+                            existing_id,
+                        )
+                        continue
                     if existing_id:
                         safe_session_execute(
                             session,
