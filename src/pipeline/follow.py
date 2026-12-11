@@ -15,7 +15,8 @@ run the stage, wait, run it again.
 It stops when nothing feeding the stage is still owed -- no open
 `pipeline_rework` row whose record is at a status this stage or an earlier one
 reads, or still awaiting cleaning -- or when extraction has gone quiet (no
-article fetched for IDLE_MINUTES) and nothing is at this stage's own statuses.
+article fetched for IDLE_MINUTES), nothing is at this stage's own statuses, and
+the stage before it has stopped moving articles toward it for IDLE_MINUTES.
 The second covers links the queue cannot serve: their rows stay open, and a
 stage waiting for them would hold the run to its deadline.
 
@@ -94,6 +95,17 @@ _OWN = text("""
      WHERE r.done_at IS NULL AND a.status = ANY(:own)
 """)
 
+#: Flagged articles an EARLIER article stage still holds: awaiting cleaning,
+#: or at a status the stage before this one reads.
+_EARLIER = text("""
+    SELECT count(*) FROM pipeline_rework r
+      JOIN articles a
+        ON (r.record_type = 'article' AND a.id = r.record_id)
+        OR (r.record_type = 'candidate_link'
+            AND a.candidate_link_id = r.record_id)
+     WHERE r.done_at IS NULL AND a.status = ANY(:earlier)
+""")
+
 _FETCHING = text("""
     SELECT EXISTS (SELECT 1 FROM articles
                     WHERE extracted_at > now() - make_interval(mins => :mins))
@@ -119,6 +131,12 @@ def keep_going(session, stage: str, seen: dict | None = None) -> tuple[bool, str
     fetching = bool(session.execute(_FETCHING, {"mins": IDLE_MINUTES}).scalar())
     mine = session.execute(_OWN, {"own": own}).scalar() or 0
     if not fetching and mine == 0:
+        if seen is not None and _an_earlier_stage_is_moving(
+            session, articles, own, seen
+        ):
+            return True, (
+                f"{seen['earlier']} at an earlier stage, nothing at this one yet"
+            )
         return False, f"{owed} owed upstream, but nothing fetched in {IDLE_MINUTES} min"
     if seen is not None:
         before = seen.get("counts")
@@ -129,6 +147,29 @@ def keep_going(session, stage: str, seen: dict | None = None) -> tuple[bool, str
                 f"and nothing fetched in {IDLE_MINUTES} min: nothing it can take"
             )
     return True, f"{owed} owed, {mine} at this stage, fetching={fetching}"
+
+
+def _an_earlier_stage_is_moving(session, articles, own, seen: dict) -> bool:
+    """Whether the stage before this one is still working through its input.
+
+    "Nothing fetched" is not "nothing coming". On 2026-12-10 the 3:00 pm run
+    held 142 re-fetched stories at `cleaned`, fetched over an hour earlier.
+    Classification was labelling them; the enrich step saw none at `labeled`
+    yet and no recent fetch, logged "184 owed upstream, but nothing fetched
+    in 10 min" and ended four minutes into the run. All 142 reached `labeled`
+    after it had gone and waited for another run.
+
+    The stage waits while flagged articles sit at an earlier stage, for as
+    long as that number keeps changing, and for IDLE_MINUTES after it last
+    did. Articles the earlier stage will never take leave the number still,
+    and the wait ends: they do not hold the run.
+    """
+    earlier = sorted(set(articles) - set(own))
+    count = session.execute(_EARLIER, {"earlier": earlier}).scalar() or 0
+    now = time.monotonic()
+    if seen.get("earlier") != count:
+        seen["earlier"], seen["earlier_at"] = count, now
+    return count > 0 and now - seen["earlier_at"] < IDLE_MINUTES * 60
 
 
 def remaining_budget(session, ceiling: Decimal, since: datetime) -> Decimal:
