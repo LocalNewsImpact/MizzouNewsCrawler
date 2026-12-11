@@ -20,8 +20,14 @@ TEMPLATE = Path("k8s/argo/housekeeping-workflow.yaml")
 class _Session:
     """Answers the poll's three questions in order: owed, fetching, own."""
 
-    def __init__(self, owed, fetching=True, own=0, spent=0):
-        self.answers = {"owed": owed, "fetching": fetching, "own": own, "spent": spent}
+    def __init__(self, owed, fetching=True, own=0, spent=0, earlier=0):
+        self.answers = {
+            "owed": owed,
+            "fetching": fetching,
+            "own": own,
+            "spent": spent,
+            "earlier": earlier,
+        }
 
     def execute(self, statement, params=None):
         sql = str(statement)
@@ -31,7 +37,11 @@ class _Session:
             else (
                 "fetching"
                 if "extracted_at >" in sql
-                else "own" if ":own" in sql else "owed"
+                else (
+                    "own"
+                    if ":own" in sql
+                    else "earlier" if ":earlier" in sql else "owed"
+                )
             )
         )
         value = self.answers[key]
@@ -71,6 +81,53 @@ def test_owed_links_nobody_can_serve_do_not_hold_the_run():
     """Rows stay open on links the queue cannot serve; with nothing fetched
     for IDLE_MINUTES and nothing at this stage, the stage ends."""
     go, why = follow.keep_going(_Session(owed=40, fetching=False, own=0), "classify")
+    assert not go and "nothing fetched" in why
+
+
+def test_enrich_waits_while_classification_is_still_labelling():
+    """2026-12-10, 3:00 pm run: 142 re-fetched stories were at `cleaned`,
+    being classified. Enrich saw none at `labeled` and no recent fetch, and
+    ended four minutes in; all 142 waited for another run."""
+    seen: dict = {}
+    session = _Session(owed=184, fetching=False, own=0, earlier=142)
+    go, why = follow.keep_going(session, "enrich", seen)
+    assert go and "142 at an earlier stage" in why
+    # Classification finishes; the stage's own input is there on the next poll.
+    go, _ = follow.keep_going(
+        _Session(owed=184, fetching=False, own=142, earlier=0), "enrich", seen
+    )
+    assert go
+
+
+def test_an_earlier_stage_that_has_stopped_moving_does_not_hold_the_run(monkeypatch):
+    """Articles classification will never take leave the number still. The
+    wait ends IDLE_MINUTES after it last changed."""
+    clock = [1000.0]
+    monkeypatch.setattr(follow.time, "monotonic", lambda: clock[0])
+    seen: dict = {}
+    session = _Session(owed=5, fetching=False, own=0, earlier=5)
+    assert follow.keep_going(session, "enrich", seen)[0]
+    clock[0] += follow.IDLE_MINUTES * 60 - 1
+    assert follow.keep_going(session, "enrich", seen)[0]
+    clock[0] += 2
+    go, why = follow.keep_going(session, "enrich", seen)
+    assert not go and "nothing fetched" in why
+
+
+def test_a_changing_number_restarts_the_wait(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(follow.time, "monotonic", lambda: clock[0])
+    seen: dict = {}
+    assert follow.keep_going(_Session(9, False, 0, earlier=9), "enrich", seen)[0]
+    clock[0] += follow.IDLE_MINUTES * 60 - 1
+    assert follow.keep_going(_Session(9, False, 0, earlier=4), "enrich", seen)[0]
+    clock[0] += follow.IDLE_MINUTES * 60 - 1
+    assert follow.keep_going(_Session(9, False, 0, earlier=4), "enrich", seen)[0]
+
+
+def test_nothing_at_an_earlier_stage_ends_it_as_before():
+    seen: dict = {}
+    go, why = follow.keep_going(_Session(40, False, 0, earlier=0), "enrich", seen)
     assert not go and "nothing fetched" in why
 
 
