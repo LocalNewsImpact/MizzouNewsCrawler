@@ -212,6 +212,88 @@ def test_a_fetched_article_keeps_its_row_until_it_has_been_cleaned():
 
 
 @needs_postgres
+@pytest.mark.parametrize("status", ["labeled", "cleaned", "local"])
+def test_a_story_awaiting_its_fetch_is_not_classified_or_enriched(status):
+    """The enrich step runs beside the fetch steps. A rewound story at a
+    status a stage reads was taken by that stage on its OLD body.
+
+    2026-12-10, run news-housekeeping-mlwvk: 187 stories at `labeled` were
+    rewound. Before any page was fetched, enrichment exported 141 login
+    walls unenriched as paywall stubs and enriched 21 browser timeout pages
+    as local news.
+    """
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix, status=status)
+    try:
+        with engine.connect() as conn:
+            refetch.mark(conn, [article_id], by="damon", reason="wall", rework=True)
+            # Waiting for the fetch: no stage takes the article, and the
+            # run is still owed the fetch itself.
+            assert article_id not in rework.articles_in(conn, [status])
+            assert link_id in rework.links_to_fetch(conn)
+            assert rework.owed_now(conn) >= 1
+
+        # The fetch replaces the body; cleaning and classification follow.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE candidate_links SET status = 'extracted' WHERE id = :id"),
+                {"id": link_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE articles SET status = 'labeled', text = 'the whole story' "
+                    "WHERE id = :id"
+                ),
+                {"id": article_id},
+            )
+        with engine.connect() as conn:
+            assert article_id in rework.articles_in(conn, ["labeled"])
+    finally:
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
+def test_a_story_whose_rewind_was_given_up_is_taken_again():
+    """Giving up puts the link back; the story is then an ordinary record
+    with whatever work it still owes."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    suffix = uuid.uuid4().hex[:8]
+    with engine.begin() as conn:
+        source_id, link_id, article_id = _seed(conn, suffix, status="labeled")
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO pipeline_rework (record_type, record_id, stage, "
+                    "reason, requested_by) VALUES ('article', :id, 'enrich', 't', 't')"
+                ),
+                {"id": article_id},
+            )
+            conn.execute(
+                text("UPDATE candidate_links SET status = 'refetch' WHERE id = :id"),
+                {"id": link_id},
+            )
+        with engine.connect() as conn:
+            assert article_id not in rework.articles_in(conn, ["labeled"])
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE candidate_links SET status = 'extracted' WHERE id = :id"),
+                {"id": link_id},
+            )
+        with engine.connect() as conn:
+            assert article_id in rework.articles_in(conn, ["labeled"])
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM pipeline_rework WHERE record_id = :id"),
+                {"id": article_id},
+            )
+        _cleanup(engine, source_id, link_id, article_id)
+
+
+@needs_postgres
 def test_cleaning_that_finds_a_wire_story_closes_the_row():
     """`wire` is a kind no stage selects: the instruction to stop."""
     engine = create_engine(os.environ["TEST_DATABASE_URL"])

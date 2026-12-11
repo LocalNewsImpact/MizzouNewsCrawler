@@ -523,3 +523,16 @@ def test_a_run_with_nothing_to_fetch_settles_and_then_ends():
     stop = loop.index('result.get("nothing_owed")')
     cooldown = loop.index("domains in cooldown, will retry")
     assert stop < cooldown, "an empty set is not a cooldown; it must end the loop"
+
+
+def test_an_article_whose_link_awaits_a_fetch_is_not_selected():
+    """A rewound link says the stored body is not the story. Classifying or
+    enriching the article before the fetch judges the wrong body: on
+    2026-12-10 enrichment took 187 rewound `labeled` stories that way."""
+    from src.pipeline.rework import REFETCH, articles_in
+
+    session = _session(rows=["a1"])
+    assert articles_in(session, ["labeled"]) == ["a1"]
+    sql = _sql(session)
+    assert "NOT EXISTS" in sql and "cl.status = :refetch" in sql
+    assert _params(session)["refetch"] == REFETCH
