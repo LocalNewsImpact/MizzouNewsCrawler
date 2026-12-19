@@ -31,7 +31,7 @@ feedparser>=6.0.14
 mediacloud>=5.1.0
 
 # Article classification
-scikit-learn>=1.9.0,<1.10  # Compatible with StorySniffer 1.0.9+ skops models (model trained with 1.7.2)
+scikit-learn>=1.10,<1.11  # Compatible with StorySniffer 1.0.9+ skops models (model trained with 1.7.2)
 storysniffer>=1.0.9  # News article classification (skops-based models)
 
 # Anti-bot bypass
