@@ -17,13 +17,17 @@ name within a city; an entry that matches nothing is added as a new outlet.
 The address is the MPA's (street, city, zip), else the Blue Book's. LNI
 carries no street address.
 
-Output: src/lookups/mo_outlet_registry.csv, one row per outlet, with the
-lists it appears in and its March 2026 article count.
+Output: build/mo_outlet_registry.csv, one row per outlet, with the lists it
+appears in and its March 2026 article count. `--publish` uploads it to the
+bucket datadesk imports from. It is never committed, and it holds no
+reviewer's correction: those are outlet events in datadesk, whose table is the
+record (datadesk docs/OUTLET_EVENTS.md).
 
 IDENTITY. `outlet_id` is the outlet's `sources.id` where we hold it. An
 outlet we do not hold is given a new UUID the first time it appears and
-keeps it on every rebuild, read back from the previous file; if it is added
-to `sources` later, that UUID is the id it takes.
+keeps it on every rebuild, read back from the last published build; if it is
+added to `sources` later, that UUID is the id it takes. A build that cannot
+read the last one stops, because it would give every such outlet a new id.
 
 REVIEW IS KEPT, EVIDENCE IS DERIVED. `status`, `merged_into`,
 `status_basis`, `reviewed_by` and `reviewed_at` are a person's answer and
@@ -41,13 +45,14 @@ addresses are still being filled.
     DATABASE_HOST=127.0.0.1 DATABASE_PORT=5439 DATABASE_NAME=mizzou \\
     DATABASE_USER=mizzou_user PGPASSWORD=... \\
     python scripts/build_mo_outlet_registry.py \\
-        --mpa ../../datadesk/data/sources/mopress-2026-08-22.json
+        --mpa ../../datadesk/data/sources/mopress-2026-08-22.json --publish
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -196,49 +201,35 @@ SHEET_SIGNAL = re.compile(
 )
 
 
-def load_previous(path: Path):
-    """The last build's rows, so identity and review survive a rebuild.
+def read_text(where) -> str:
+    """The text of a bucket object (`gs://...`) or a local file."""
+    if str(where).startswith("gs://"):
+        from google.cloud import storage
 
-    Keyed by what the builder computes, not by what the file shows: a row a
-    reviewer renamed ("Newton County News, Neosho" to "Newton County News")
-    is written under its corrected name and looked up under the one the
-    lists give it. Reading the corrected name back lost the row's UUID and
-    its review on the next rebuild."""
-    if not path.exists():
-        return {}, {}
-    was = {}
-    over = LOOKUPS / "mo_outlet_overrides.csv"
-    if over.exists():
-        for o in csv.DictReader(open(over)):
-            was.setdefault(o["outlet_id"], {})[o["field"]] = o.get("was", "")
+        bucket, _, blob = str(where)[5:].partition("/")
+        data = storage.Client().bucket(bucket).blob(blob).download_as_bytes()
+        return data.decode("utf-8")
+    return Path(where).read_text(encoding="utf-8")
+
+
+def load_previous(where):
+    """The last build's rows, so identity and review survive a rebuild:
+    ({source id: row}, {(name, town, source id): row}).
+
+    The published build, not a local file: a copy on one machine goes stale.
+    The names in it are the ones the builder computes, which is what the next
+    build looks them up by; a name a reviewer corrected is in datadesk."""
+    rows = list(csv.DictReader(io.StringIO(read_text(where))))
+    if not rows or "outlet_id" not in rows[0]:
+        raise SystemExit(f"{where} is not a build of the registry")
     by_source, by_name = {}, {}
-    for r in csv.DictReader(open(path)):
-        for field, value in was.get(r["outlet_id"], {}).items():
-            if field in ("outlet", "city"):
-                r = {**r, field: value}
+    for r in rows:
         if r.get("source_id"):
             by_source[r["source_id"]] = r
         by_name[
             (name_key(r["outlet"]), city_key(r["city"]), r.get("source_id", ""))
         ] = r
     return by_source, by_name
-
-
-#: Fields a reviewer may correct on an outlet the builder would otherwise
-#: recompute from our sources or the lists. Applied last, so a rebuild keeps
-#: them. An outlet we hold is corrected in `sources`, not here.
-OVERRIDABLE = ("outlet", "city", "county", "host", "owner", "address")
-
-
-def load_overrides():
-    """{outlet_id: {field: value}} from mo_outlet_overrides.csv."""
-    path = LOOKUPS / "mo_outlet_overrides.csv"
-    out = {}
-    if path.exists():
-        for r in csv.DictReader(open(path)):
-            if r["field"] in OVERRIDABLE:
-                out.setdefault(r["outlet_id"], {})[r["field"]] = r["value"]
-    return out
 
 
 def load_added():
@@ -421,8 +412,6 @@ def geocode(addresses, cache: dict, path: Path = GEOCODES, post=None) -> dict:
     ]
     if not todo:
         return cache
-    import io
-
     buf = io.StringIO()
     w = csv.writer(buf)
     for i, a in enumerate(todo):
@@ -505,7 +494,7 @@ def place_at_address(o: dict, cache: dict, fips_of: dict | None = None) -> dict:
     or a mailing office -- the Aurora Advertiser's is in Neosho, KCTV5's in
     Fairway, Kan. -- and is said, not drawn. In another town of the same
     county it is drawn and said: the Leader's office is in Festus, not
-    Arnold, and that moves no county. A reviewer's county is not moved.
+    Arnold, and that moves no county.
     """
     hit, basis = cache.get(o.get("address") or ""), "address"
     if not hit or hit.get("matched") != "yes":
@@ -526,7 +515,7 @@ def place_at_address(o: dict, cache: dict, fips_of: dict | None = None) -> dict:
     o["location_basis"] = basis
     if not theirs or not o.get("county_fips") or theirs == o["county_fips"]:
         return o
-    if o.get("county_basis") == "reviewer" or not theirs.startswith("29"):
+    if not theirs.startswith("29"):
         return _signal(o, f"address is in county {theirs}")
     names = {v: k for k, v in (fips_of or {}).items()}
     was = o["county"]
@@ -945,7 +934,14 @@ def match(entry, outlets, unique_hosts):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mpa", type=Path, required=True)
-    ap.add_argument("--out", type=Path, default=LOOKUPS / "mo_outlet_registry.csv")
+    ap.add_argument(
+        "--out", type=Path, default=ROOT / "build" / "mo_outlet_registry.csv"
+    )
+    ap.add_argument(
+        "--previous",
+        default=PUBLISH_TO,
+        help="the last build, for the ids it gave (a gs:// address or a path)",
+    )
     ap.add_argument(
         "--sheet-2025",
         type=Path,
@@ -964,6 +960,8 @@ def main():
         help=f"upload the registry to {PUBLISH_TO} for datadesk to import",
     )
     args = ap.parse_args()
+    # Before any work: nothing below can run without the last build's ids.
+    previous_by_source, previous_by_name = load_previous(args.previous)
 
     conn = psycopg2.connect(
         host=os.environ.get("DATABASE_HOST", "127.0.0.1"),
@@ -1048,9 +1046,10 @@ def main():
     attach_added(outlets, load_added(), ours_by_host)
 
     # Aliases a reviewer recorded, attached before any list is matched.
-    early_by_source, early_by_name = load_previous(args.out)
     for o in outlets:
-        before = early_by_source.get(o.get("source_id") or "") or early_by_name.get(
+        before = previous_by_source.get(
+            o.get("source_id") or ""
+        ) or previous_by_name.get(
             (name_key(o["outlet"]), city_key(o["city"]), o.get("source_id") or "")
         )
         o["_aka"] = [
@@ -1107,7 +1106,6 @@ def main():
 
     import uuid
 
-    previous_by_source, previous_by_name = load_previous(args.out)
     places = load_places()
     fips_of = load_county_fips()
     facilities = load_facilities()
@@ -1271,28 +1269,6 @@ def main():
             o["map_category"] = "not collected"
     del today
 
-    overrides = load_overrides()
-    for o in outlets:
-        for field, value in overrides.get(o["outlet_id"], {}).items():
-            o[field] = value
-            if field == "address":
-                o["address_basis"] = "reviewer"
-            if field == "county":
-                o["county_basis"] = "reviewer"
-            if field == "city":
-                # The town's point follows a corrected town.
-                lat, lon = places.get(
-                    (o.get("state") or "MO", city_key(value)), ("", "")
-                )
-                o["lat"], o["lon"] = lat, lon
-                o["location_basis"] = "town centroid" if lat else "missing"
-
-    for o in outlets:
-        # An override can move an outlet's county; its FIPS follows.
-        o["county_fips"] = county_fips(
-            o["county"], o["city"], fips_of, o.get("state") or "MO"
-        )
-
     for o in outlets:
         o["state"] = o.get("state") or "MO"
 
@@ -1341,6 +1317,7 @@ def main():
         "map_category",
         "county_fips",
     ]
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()

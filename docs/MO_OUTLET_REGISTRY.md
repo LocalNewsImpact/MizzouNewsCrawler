@@ -1,9 +1,18 @@
 # The Missouri outlet registry
 
-`src/lookups/mo_outlet_registry.csv` is every Missouri news outlet any of our
-lists knows about, one row per outlet, located well enough to map. It is built
-by `scripts/build_mo_outlet_registry.py` and rebuilt whenever a list or the
-sources table changes.
+Every Missouri news outlet any of our lists knows about, one row per outlet,
+located well enough to map. **The record is datadesk's `outlet_registry`
+table.** `scripts/build_mo_outlet_registry.py` computes what `sources` and the
+lists say, and is rerun whenever a list or the sources table changes; datadesk
+imports the result and lays a reviewer's corrections over it.
+
+| | Holds | Read by |
+| --- | --- | --- |
+| `gs://mizzou-news-maps-data/registry/mo_outlet_registry.csv` | what the builder computed, with no correction in it | datadesk's import; the next build, for the ids it gave |
+| datadesk's `outlet_registry` | the outlets as they stand | datadesk; its export, `outlet_registry.csv` |
+
+A script that needs an outlet's name, owner or status reads the export
+(`dd-prod export_newspaper_history_inputs <folder>`), never the bucket file.
 
 ## Where the rows come from
 
@@ -15,17 +24,13 @@ sources table changes.
 | Northwestern LNI 2025 | `src/lookups/mo_lni_*_2025.csv` | county and FIPS, no address |
 | 2025 working sheet | `src/lookups/mo_working_urls_2025.csv` | closure and e-edition notes only |
 
-**Only the registry is in this repository**, which is public. Every input
-above, and a reviewer's corrections and additions below, stays local
-(git-ignored under `src/lookups/mo_*`): they are other people's data or working
-notes. The builder reads them from a working copy that holds them; the
-registry it writes is the one file committed.
+**None of it is in this repository**, which is public. The lists above are
+other people's data and stay local (git-ignored under `src/lookups/mo_*`); the
+builder reads them from a working copy that holds them, and writes to `build/`,
+which is ignored too.
 
-**Datadesk imports it from a bucket, not from this repository.** `--publish`
-uploads each rebuild to
-`gs://mizzou-news-maps-data/registry/mo_outlet_registry.csv`, and datadesk's
-`manage.py import_outlet_registry` reads it from there, so a rebuild reaches
-the map without a pull request. A reviewer's word on what an outlet is --
+**A rebuild reaches datadesk through the bucket.** `--publish` uploads it, and
+datadesk's `manage.py import_outlet_registry` reads it from there. A reviewer's word on what an outlet is --
 replica, print, merged, a duplicate -- is a `status` event on the outlet's
 page in datadesk, laid over every import (datadesk `docs/OUTLET_EVENTS.md`).
 
@@ -42,8 +47,9 @@ what it does not: addresses, and outlets we do not hold.
   papers. The source's UUID goes to the nameplate its name matches best; the
   others get UUIDs of their own and keep `source_id` pointing at the source.
 - An outlet we do not hold gets a new UUID the first time it appears and keeps
-  it on every rebuild. If it is added to `sources`, that UUID is the id it
-  takes.
+  it on every rebuild, read back from the last published build (`--previous`).
+  A build that cannot read that one stops. If the outlet is added to
+  `sources`, that UUID is the id it takes.
 
 ## Location
 
@@ -127,9 +133,9 @@ there can mean a paper stopped being a legal publication rather than stopped
 publishing -- the St. Louis Business Journal is marked ceased and is active --
 so it is evidence for a reviewer, not a status.
 
-To review: filter `signals` non-empty, decide each row, fill the five review
-columns, commit the CSV. A decision about an outlet we hold is then applied to
-`sources` in its own change; the registry records it, it does not write it.
+To review: filter the build's `signals` non-empty and record each decision as a
+`status` event on the outlet's page in datadesk. The five review columns carry
+the decisions made before datadesk took them.
 
 ## Mapping
 
@@ -159,20 +165,12 @@ sources table's; the lists' outlets are Missouri.
 
 ## Corrections and additions
 
-Two more files, both a reviewer's, both applied on every rebuild:
+**A correction is an outlet event in datadesk**, not a file here: name, owner,
+address, website, town or county, on the outlet's page (datadesk
+`docs/OUTLET_EVENTS.md`). An outlet we crawl is corrected in `sources`, on its
+source page.
 
-- `src/lookups/mo_outlet_overrides.csv` -- `outlet_id, field, value, was, by,
-  at`: a correction to a field the builder would otherwise recompute
-  (`outlet`, `city`, `county`, `host`, `owner`, `address`), applied last. `was`
-  is the value it replaced, and is how the builder recognises the row on the
-  next rebuild: a renamed row is looked up under its original name, so it
-  keeps its `outlet_id` and its review. An outlet we hold is corrected in
-  `sources`, not here.
-- `src/lookups/mo_outlets_added.csv` -- an outlet no list holds, with its own
-  `outlet_id` minted once, joined before the lists are matched. StoneCounty.news
-  (Crane, operated by Crane.news, launched August 2026) is the first.
-
-A reviewer's spreadsheet comes back through these: the review columns into
-the registry, the corrected fields into the overrides file. Dates Excel
-reformats (`7/28/26`) are read back to ISO; derived columns are recomputed,
-never imported.
+`src/lookups/mo_outlets_added.csv` holds an outlet no list has, with its own
+`outlet_id` minted once, joined before the lists are matched. Once datadesk has
+imported it, its record is there and is corrected there. StoneCounty.news
+(Crane, operated by Crane.news, launched August 2026) was the first.

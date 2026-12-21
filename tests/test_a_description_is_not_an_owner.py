@@ -466,20 +466,6 @@ def test_another_town_in_the_same_county_is_drawn(builder):
     assert o["signals"] == "address is in Festus, not Arnold"
 
 
-def test_a_reviewers_county_is_not_moved(builder):
-    o = _placed(
-        builder,
-        "St. Louis",
-        "29189",
-        city="St. Louis",
-        county="St. Louis city",
-        county_fips="29510",
-        county_basis="reviewer",
-    )
-    assert o["county_fips"] == "29510"
-    assert o["signals"] == "address is in county 29189"
-
-
 def test_an_address_out_of_state_does_not_move_the_county(builder):
     o = _placed(
         builder,

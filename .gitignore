@@ -168,9 +168,9 @@ schools_*.csv
 # directory and public-notice list, the 2025 working sheet, and a reviewer's
 # corrections are other people's data or working notes, and this repository
 # is public. The registry derived from them (scripts/build_mo_outlet_registry.py)
-# is the one file tracked: it is what datadesk imports.
+# is not tracked either: datadesk's table is the record, and each rebuild
+# reaches it through a bucket (docs/MO_OUTLET_REGISTRY.md).
 src/lookups/mo_*
-!src/lookups/mo_outlet_registry.csv
 # The newspaper-history pipeline's inputs: other people's data (the SHSMO catalogue, the Library of Congress
 # directory) and a reviewer's notes. They live in a private bucket (scripts/newspaper_history/README.md).
 src/lookups/newspaper_history/

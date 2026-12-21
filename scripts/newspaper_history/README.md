@@ -17,7 +17,8 @@ Nothing the build reads is in git (this repository is public):
   `gs://mizzou-news-maps-data/newspaper_history/inputs/`, fetched into
   `src/lookups/newspaper_history/` (ignored) when missing. After a re-parse,
   `build.py --push-inputs` uploads them.
-- **A reviewer's facts** -- corrections, founding years, mergers: in datadesk's
+- **What datadesk holds** -- the outlet registry, and a reviewer's
+  corrections, founding years and mergers: in datadesk's
   database (datadesk `docs/NEWSPAPER_HISTORY.md`). Every build first writes
   them into `src/lookups/newspaper_history/` with
   `dd-prod export_newspaper_history_inputs`; those files are output, never
@@ -34,7 +35,7 @@ so no page shows a newer history than the others.
   from the 115 county PDFs by `parse.py`) and Library of Congress links
   (`loc_links.csv`).
 - **Today** -- which papers are publishing, and where: the Missouri outlet
-  registry (`src/lookups/mo_outlet_registry.csv`). Its status, town and county
+  registry (`outlet_registry.csv`, exported from datadesk). Its status, town and county
   override the catalogue's last record; a registry closure or merger sets the
   paper's end.
 - **Newsrooms with no film** -- founding years (`launched` outlet events in

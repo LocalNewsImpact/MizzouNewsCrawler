@@ -792,9 +792,9 @@ d["in_registry"] = False
 d["reg_name"] = None
 d["reg_town"] = None
 matched = 0
-for x in _csv.DictReader(open(REG)):
-    if x["outlet"] not in LIVE_REG:
-        continue
+# The live row of a name, never a duplicate of it: the Tri-County Ledger has a row in King City and a duplicate in
+# Albany, and the file's order decided which town the paper was in.
+for x in LIVE_REG.values():
     c = x["county"].replace(" County", "").replace(".", "").lower().replace(" ", "")
     pool = d[recent & (d.cty == c)]
     exact = pool[(pool.k_title == n(x["outlet"])) & (pool.k_town == place(x["city"]))]
@@ -827,9 +827,7 @@ for x in _csv.DictReader(open(REG)):
 # at least half its significant words. The registry says it publishes today, so its lineage does.
 older = 0
 matched_ids = set(d.index[d.in_registry])
-for x in _csv.DictReader(open(REG)):
-    if x["outlet"] not in LIVE_REG:
-        continue
+for x in LIVE_REG.values():
     c = x["county"].replace(" County", "").replace(".", "").lower().replace(" ", "")
     pool = d[(d.cty == c) & (d.k_town == place(x["city"]))]
     w = W(x["outlet"])
