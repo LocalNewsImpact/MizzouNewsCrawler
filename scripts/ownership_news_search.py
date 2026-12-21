@@ -10,9 +10,13 @@ datadesk's stories table with `manage.py import_outlet_stories`.
     OPENROUTER_API_KEY=... python scripts/ownership_news_search.py \\
         --out ~/Downloads/ownership_stories.csv --limit 10
 
-Terms come from src/lookups/mo_outlet_registry.csv. Outlets the registry says
-are not newsrooms (legal, business, shopper, magazine, not local news) are
-left out; so is any URL already in --skip-urls.
+Terms come from the outlet registry as datadesk holds it, written first with
+
+    ~/.config/datadesk/dd-prod export_newspaper_history_inputs \\
+        "$PWD/src/lookups/newspaper_history"
+
+Outlets the registry says are not newsrooms (legal, business, shopper,
+magazine, not local news) are left out; so is any URL already in --skip-urls.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ from pathlib import Path
 import requests
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY = ROOT / "src" / "lookups" / "mo_outlet_registry.csv"
+REGISTRY = ROOT / "src" / "lookups" / "newspaper_history" / "outlet_registry.csv"
 
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 #: Cheap, and searched by Exa through OpenRouter at $0.007 a request.
@@ -468,6 +472,13 @@ def main(argv=None) -> int:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         print("OPENROUTER_API_KEY is not set", file=sys.stderr)
+        return 2
+    if not Path(args.registry).exists():
+        print(
+            f"No registry at {args.registry}: write it from datadesk first (see "
+            "the top of this script)",
+            file=sys.stderr,
+        )
         return 2
     terms = terms_from(Path(args.registry))
     if args.kind:

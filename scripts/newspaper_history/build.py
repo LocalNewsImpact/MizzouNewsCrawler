@@ -8,8 +8,8 @@ Two kinds of input, neither in git (this repository is public):
 
 - The catalogues -- other people's data, parsed: they live in a private bucket
   (INPUTS) and are fetched into paths.IN, which git ignores, when missing.
-- A reviewer's facts -- corrections, founding years, mergers: they live in
-  datadesk's database, and every build first writes them into paths.IN with
+- The outlet registry, and a reviewer's facts -- corrections, founding years,
+  mergers: they live in datadesk's database, and every build first writes them into paths.IN with
   datadesk's `export_newspaper_history_inputs` (through dd-prod, DD_PROD to
   point elsewhere). Those files are output; a fact is changed in datadesk.
 
