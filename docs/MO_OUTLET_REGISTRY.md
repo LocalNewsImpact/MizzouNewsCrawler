@@ -9,7 +9,7 @@ imports the result and lays a reviewer's corrections over it.
 | | Holds | Read by |
 | --- | --- | --- |
 | `gs://mizzou-news-maps-data/registry/mo_outlet_registry.csv` | what the builder computed, with no correction in it | datadesk's import; the next build, for the ids it gave |
-| datadesk's `outlet_registry` | the outlets as they stand | datadesk; its export, `outlet_registry.csv` |
+| datadesk's `outlet_registry` | the outlets as they stand, and outlets added there | datadesk; its export: `outlet_registry.csv` as they stand, `outlet_registry_as_built.csv` as last imported (the next build's ids) |
 
 A script that needs an outlet's name, owner or status reads the export
 (`dd-prod export_newspaper_history_inputs <folder>`), never the bucket file.
@@ -47,9 +47,17 @@ what it does not: addresses, and outlets we do not hold.
   papers. The source's UUID goes to the nameplate its name matches best; the
   others get UUIDs of their own and keep `source_id` pointing at the source.
 - An outlet we do not hold gets a new UUID the first time it appears and keeps
-  it on every rebuild, read back from the last published build (`--previous`).
-  A build that cannot read that one stops. If the outlet is added to
+  it on every rebuild (`--previous`, default `datadesk`). The builder reads
+  the last published build, which has every id a build gave under the name the
+  builder computed, then runs `dd-prod export_newspaper_history_inputs` and
+  adds each outlet in `outlet_registry_as_built.csv` that the build does not
+  hold. A build that cannot read both stops. If the outlet is added to
   `sources`, that UUID is the id it takes.
+- So an outlet added in datadesk ("Add an outlet") is matched by name and town
+  when a directory lists it later, and keeps its id rather than arriving as a
+  second outlet. Datadesk alone is not enough: its import never rewrites an
+  outlet we do not crawl, so it keeps the name that outlet was first imported
+  under, not the one the builder computes now.
 
 ## Location
 
