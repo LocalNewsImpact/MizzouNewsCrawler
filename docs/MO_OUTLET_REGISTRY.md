@@ -170,7 +170,10 @@ address, website, town or county, on the outlet's page (datadesk
 `docs/OUTLET_EVENTS.md`). An outlet we crawl is corrected in `sources`, on its
 source page.
 
-`src/lookups/mo_outlets_added.csv` holds an outlet no list has, with its own
-`outlet_id` minted once, joined before the lists are matched. Once datadesk has
-imported it, its record is there and is corrected there. StoneCounty.news
-(Crane, operated by Crane.news, launched August 2026) was the first.
+**An outlet no list has is added in datadesk**, on its "Add an outlet" page,
+and datadesk is its record: it is not in this build, and an import neither
+rewrites nor removes it. One with a website we will crawl is added to `sources`
+instead, and arrives here from there. Until 2026-12 such an outlet was a row in
+a git-ignored `src/lookups/mo_outlets_added.csv`; its three outlets are in
+datadesk (StoneCounty.news and the Mid American News-Review are also in
+`sources`; The Carthage Press, closed 2019, is datadesk's alone).
