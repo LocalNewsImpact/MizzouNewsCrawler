@@ -1,10 +1,11 @@
-"""The registry's ids come from the last published build.
+"""The registry's ids come from datadesk.
 
 An outlet we do not crawl has a UUID the builder gave it once. It was read
-back from a CSV in git, with a second, git-ignored CSV of corrections needed
-to recognise a renamed outlet. The published build is both now: it holds the
-names the builder computes, and a build that cannot read it stops rather than
-giving every outlet a new id.
+back from a CSV in git, then from the published build -- which has no outlet
+added in datadesk, so a directory that listed one later gave it a second id.
+Datadesk's export of each outlet as last imported, or as added there, holds
+both, with the names the builder computes; a build that cannot read it stops
+rather than giving every outlet a new id.
 """
 
 import csv
@@ -73,3 +74,33 @@ def test_the_registry_is_not_in_the_repository():
         ["git", "ls-files", "src/lookups"], cwd=ROOT, capture_output=True, text=True
     )
     assert "mo_outlet" not in tracked.stdout
+
+
+def test_the_ids_are_read_from_datadesks_export(builder, tmp_path, monkeypatch):
+    """`--previous datadesk`, the default, runs the export and reads the
+    as-built file from it -- an outlet added in datadesk included."""
+    fake = tmp_path / "dd-prod"
+    fake.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = export_newspaper_history_inputs ] || exit 9\n'
+        'printf "outlet_id,source_id,outlet,city,lists\\n'
+        'u-9,,Carter County Courier,Van Buren,added\\n" > "$2/outlet_registry_as_built.csv"\n'
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(builder, "DD_PROD", str(fake))
+    _, by_name = builder.load_previous(builder.FROM_DATADESK)
+    key = (builder.name_key("Carter County Courier"), builder.city_key("Van Buren"), "")
+    assert by_name[key]["outlet_id"] == "u-9"
+
+
+def test_an_export_that_fails_stops_the_run(builder, tmp_path, monkeypatch):
+    fake = tmp_path / "dd-prod"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(builder, "DD_PROD", str(fake))
+    with pytest.raises(subprocess.CalledProcessError):
+        builder.load_previous(builder.FROM_DATADESK)
+
+
+def test_the_default_is_datadesk():
+    assert "default=FROM_DATADESK" in SCRIPT.read_text()

@@ -8,8 +8,8 @@ imports the result and lays a reviewer's corrections over it.
 
 | | Holds | Read by |
 | --- | --- | --- |
-| `gs://mizzou-news-maps-data/registry/mo_outlet_registry.csv` | what the builder computed, with no correction in it | datadesk's import; the next build, for the ids it gave |
-| datadesk's `outlet_registry` | the outlets as they stand | datadesk; its export, `outlet_registry.csv` |
+| `gs://mizzou-news-maps-data/registry/mo_outlet_registry.csv` | what the builder computed, with no correction in it | datadesk's import |
+| datadesk's `outlet_registry` | the outlets as they stand, and outlets added there | datadesk; its export: `outlet_registry.csv` as they stand, `outlet_registry_as_built.csv` as last imported (the next build's ids) |
 
 A script that needs an outlet's name, owner or status reads the export
 (`dd-prod export_newspaper_history_inputs <folder>`), never the bucket file.
@@ -47,9 +47,15 @@ what it does not: addresses, and outlets we do not hold.
   papers. The source's UUID goes to the nameplate its name matches best; the
   others get UUIDs of their own and keep `source_id` pointing at the source.
 - An outlet we do not hold gets a new UUID the first time it appears and keeps
-  it on every rebuild, read back from the last published build (`--previous`).
-  A build that cannot read that one stops. If the outlet is added to
-  `sources`, that UUID is the id it takes.
+  it on every rebuild, read back from datadesk (`--previous`, default
+  `datadesk`): the builder runs `dd-prod export_newspaper_history_inputs` and
+  reads `outlet_registry_as_built.csv`, each outlet as it was last imported --
+  the names the builder computes, not a reviewer's corrected name. A build
+  that cannot read it stops. If the outlet is added to `sources`, that UUID is
+  the id it takes.
+- An outlet added in datadesk ("Add an outlet") is in that file too, so a
+  directory that lists it later is matched to it by name and town and keeps
+  its id, rather than arriving as a second outlet.
 
 ## Location
 

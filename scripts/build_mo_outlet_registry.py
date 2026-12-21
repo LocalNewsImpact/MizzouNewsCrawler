@@ -25,9 +25,10 @@ record (datadesk docs/OUTLET_EVENTS.md).
 
 IDENTITY. `outlet_id` is the outlet's `sources.id` where we hold it. An
 outlet we do not hold is given a new UUID the first time it appears and
-keeps it on every rebuild, read back from the last published build; if it is
-added to `sources` later, that UUID is the id it takes. A build that cannot
-read the last one stops, because it would give every such outlet a new id.
+keeps it on every rebuild, read back from datadesk (its export of each outlet
+as last imported, or as added there); if it is added to `sources` later, that
+UUID is the id it takes. A build that cannot read it stops, because it would
+give every such outlet a new id.
 
 REVIEW IS KEPT, EVIDENCE IS DERIVED. `status`, `merged_into`,
 `status_basis`, `reviewed_by` and `reviewed_at` are a person's answer and
@@ -56,6 +57,8 @@ import io
 import json
 import os
 import re
+import subprocess
+import tempfile
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -69,6 +72,13 @@ MARCH = ("2026-03-01", "2026-04-01")
 #: link or a renamed source reaches the map without a pull request. A
 #: reviewer's word on an outlet is an outlet event in datadesk, laid over it.
 PUBLISH_TO = "gs://mizzou-news-maps-data/registry/mo_outlet_registry.csv"
+#: Where the last build's ids come from: datadesk, which holds every outlet the
+#: builds gave an id and every outlet added there, which no build holds.
+#: `dd-prod export_newspaper_history_inputs` writes it (datadesk
+#: docs/NEWSPAPER_HISTORY.md); DD_PROD points elsewhere.
+FROM_DATADESK = "datadesk"
+DD_PROD = os.environ.get("DD_PROD", str(Path.home() / ".config/datadesk/dd-prod"))
+AS_BUILT = "outlet_registry_as_built.csv"
 
 #: MPA contact types that are publications. 2-4 are people and associations.
 MPA_PUBLICATIONS = {1, 5, 6, 7}
@@ -202,7 +212,16 @@ SHEET_SIGNAL = re.compile(
 
 
 def read_text(where) -> str:
-    """The text of a bucket object (`gs://...`) or a local file."""
+    """The text of datadesk's as-built registry (`datadesk`), a bucket object
+    (`gs://...`) or a local file."""
+    if str(where) == FROM_DATADESK:
+        with tempfile.TemporaryDirectory() as out:
+            subprocess.run(
+                [DD_PROD, "export_newspaper_history_inputs", out],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            return (Path(out) / AS_BUILT).read_text(encoding="utf-8")
     if str(where).startswith("gs://"):
         from google.cloud import storage
 
@@ -216,9 +235,12 @@ def load_previous(where):
     """The last build's rows, so identity and review survive a rebuild:
     ({source id: row}, {(name, town, source id): row}).
 
-    The published build, not a local file: a copy on one machine goes stale.
-    The names in it are the ones the builder computes, which is what the next
-    build looks them up by; a name a reviewer corrected is in datadesk."""
+    Datadesk's, made fresh for each build: each outlet as it was last imported,
+    which is the names the builder computes and the next build looks them up
+    by, and each outlet added in datadesk, so a directory that lists one later
+    is matched to it rather than given a second id. Not the published file,
+    which has no outlet added in datadesk; not a local copy, which goes
+    stale."""
     rows = list(csv.DictReader(io.StringIO(read_text(where))))
     if not rows or "outlet_id" not in rows[0]:
         raise SystemExit(f"{where} is not a build of the registry")
@@ -890,8 +912,9 @@ def main():
     )
     ap.add_argument(
         "--previous",
-        default=PUBLISH_TO,
-        help="the last build, for the ids it gave (a gs:// address or a path)",
+        default=FROM_DATADESK,
+        help="the outlets' ids: 'datadesk' (its export, made now), "
+        "a gs:// address or a path",
     )
     ap.add_argument(
         "--sheet-2025",
