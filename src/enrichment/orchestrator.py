@@ -20,9 +20,11 @@ from decimal import Decimal
 from src.enrichment import adapter, hold
 from src.enrichment.gate import (
     BOILERPLATE_SKIP_REASON,
+    FURNITURE_ONLY_SKIP_REASON,
     HEURISTIC_REJECT,
     NOT_NEWS_SKIP_REASON,
     boilerplate_score,
+    furniture_only,
     long_partial_story,
     paywalled_stub,
 )
@@ -87,6 +89,8 @@ _GATE_VERDICT_SKIP_REASON = {
 #: other is a model's judgement. A review that cannot tell them apart
 #: cannot tune the rule or measure what the rule is costing in recall.
 PAYWALL_RULE_SKIP_REASON = "paywall_stub_rule"
+#: Extraction's status for a page that held no story (`refetch.NO_STORY_TEXT`).
+NO_STORY_TEXT = "no_story_text"
 
 
 def _metadata_payload_invalid(payload: dict) -> str | None:
@@ -173,6 +177,21 @@ def enrich_article(
         # against production). Everything else still costs a call.
         if not paywall_answered and paywalled_stub(walled) is not None:
             return outcome(_GATE_VERDICT_STATUS["paywall"], PAYWALL_RULE_SKIP_REASON)
+        # Nothing but notices and chrome: an outdated-browser warning, an
+        # email-alert widget, a redirect error. There is no story to read, so
+        # the record ends where extraction ends a page that held none,
+        # `no_story_text`, and keeps its URL, headline and labels. Read on
+        # the text the model would read, not the capture: the question is
+        # whether anything is left to enrich.
+        if (
+            furniture_only(article.content) is not None
+            and FURNITURE_ONLY_SKIP_REASON not in answered
+        ):
+            # A person ruled it a story: it exports unenriched with the
+            # reason, as a boilerplate dump does, and is not asked again.
+            if article.ruled_a_story:
+                return outcome("enrichment_skipped", FURNITURE_ONLY_SKIP_REASON)
+            return outcome(NO_STORY_TEXT, FURNITURE_ONLY_SKIP_REASON)
         gate = adapter.run_content_gate(article, model)
         results.append(gate)
         if not gate.ok or gate.payload is None:
