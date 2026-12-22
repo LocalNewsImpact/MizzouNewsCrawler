@@ -1,4 +1,5 @@
 import importlib
+import os
 import sys
 
 
@@ -20,10 +21,15 @@ def test_selenium_cookie_import_safe():
     if name in sys.modules:
         del sys.modules[name]
 
+    before = dict(os.environ)
     module = importlib.import_module(name)
 
     assert hasattr(module, "main")
     assert not hasattr(module, "driver")
+    # Importing it must not set the environment for the rest of the process:
+    # it set SELENIUM_USER_DATA_DIR, and later tests on the same worker
+    # failed trying to copy /var/selenium/profile.
+    assert dict(os.environ) == before
 
 
 def test_many_scripts_import_safe():
