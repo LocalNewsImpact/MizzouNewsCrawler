@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import re
 
-from src.utils.boilerplate import flatten, looks_like_paywall, story_text
+from src.utils.boilerplate import (
+    PAYWALL,
+    flatten,
+    furniture_kinds,
+    looks_like_paywall,
+    story_text,
+)
 
 TERMS = re.compile(
     r"cookie(s)?\b|consent|privacy policy|advertising partner(s)?"
@@ -166,7 +172,25 @@ def paywalled_stub(text: str | None) -> str | None:
     return wall
 
 
-#: Named so a reviewer can tell these apart in `article_enrichment`.#: Named so a reviewer can tell these apart in `article_enrichment`.
+def furniture_only(text: str | None) -> frozenset[str] | None:
+    """The furniture kinds a body consists of entirely, or None.
+
+    Every sentence must be identified as furniture by vocabulary or concept
+    (`boilerplate.furniture_kinds`); one sentence that is not keeps the body.
+    Body length is not the test: on 2026-12-21, 31 of 92 sampled bodies
+    under 150 characters of story were real stories, and `story_text`
+    measured some of them as 0.
+
+    A wall is not furniture-only: a body that IS a paywall prompt is a stub,
+    and the paywall rule owns that answer.
+    """
+    kinds = furniture_kinds(text)
+    if kinds is None or PAYWALL in kinds:
+        return None
+    return kinds
+
+
+#: Named so a reviewer can tell these apart in `article_enrichment`.
 #:
 #: `not_news` from the paid gate had NO skip reason at all: the mapping
 #: covered `paywall` and nothing else, so a gate rejection wrote NULL and
@@ -174,3 +198,5 @@ def paywalled_stub(text: str | None) -> str | None:
 #: "fully enriched" on that basis until the entities were counted.
 BOILERPLATE_SKIP_REASON = "boilerplate_dump"
 NOT_NEWS_SKIP_REASON = "not_news_gate"
+#: The body is software notices and site chrome with no story in it.
+FURNITURE_ONLY_SKIP_REASON = "furniture_only"

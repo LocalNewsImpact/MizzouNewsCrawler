@@ -89,6 +89,35 @@ BOILERPLATE_MARKERS: tuple[str, ...] = (
     "advanced search",
     "e-edition",
     "photo galleries",
+    # Software notices served in place of a story. Found 2026-12-21 reading
+    # every sampled body under 150 characters of story: these were whole
+    # bodies at `labeled`, sent on toward the paid gate with nothing to read.
+    # Not from the cleaner diff, and three of them sit on fewer than four
+    # hosts -- the host count tests whether a phrase is one newsroom's prose,
+    # and a browser's or a widget's message is nobody's prose. Every sentence
+    # of each notice is listed, because removal is by sentence. Counts are
+    # bodies at `labeled`/`enriched` carrying the first sentence, and hosts.
+    #   outdated-browser notice      218 bodies, 5 hosts (koamnewsnow, Missourian)
+    "your browser is out of date and potentially vulnerable to security risks",
+    "we recommend switching to one of the following browsers",
+    #   TownNews email-alert widget  368 bodies, 10 hosts (stltoday, Missourian)
+    "get email notifications on {{subject}} daily",
+    "your notification has been saved",
+    "there was a problem saving your notification",
+    (
+        "email notifications are only sent once a day,"
+        " and only if there are new matching items"
+    ),
+    "{{description}}",
+    "followed notifications",
+    "please log in to use this feature",
+    #   PDF embed with no PDF reader  42 bodies, 2 hosts (lawrencecountyrecord)
+    "your web browser is not configured to display pdf files",
+    "download adobe acrobat or click here to download the pdf file",
+    #   the browser's own redirect-loop error  14 bodies, 1 host (Warrensburg)
+    "redirected you too many times",
+    "err_too_many_redirects",
+    "try deleting your cookies",
 )
 
 # Words belonging to the plumbing of a website rather than to a story. Unlike
@@ -504,6 +533,18 @@ PAYWALL_MARKERS: tuple[str, ...] = tuple(
             "to continue reading, please subscribe",
             "start your free trial",
             "for subscribers only",
+            # Found 2026-12-21 as whole bodies at `labeled` that no wall rule
+            # read. Creative Circle's print-subscriber notice, 1,448 bodies on
+            # 11 hosts (West Plains Daily Quill 553, Gasconade County
+            # Republican 219); a story printed above it is kept by the
+            # story-length test, as for every marker on this list.
+            (
+                "if you are a current print subscriber,"
+                " you can set up a free website account"
+            ),
+            # eType's wall; The Kansas City Globe serves it with no
+            # "subscribers only" beside it. 298 bodies, 3 hosts.
+            "please login here to access content",
         )
     )
 )
@@ -1080,6 +1121,32 @@ def excise_furniture_lines(body: str | None) -> tuple[str, frozenset[str]]:
         else:
             kinds.add(found.kind)
     return "\n".join(kept_lines).strip(), frozenset(kinds)
+
+
+def furniture_kinds(body: str | None) -> frozenset[str] | None:
+    """The kinds of furniture a body is made of, or None if any of it is not.
+
+    Asked SENTENCE by sentence, and only of vocabulary and concepts. Both
+    halves were forced by real bodies on 2026-12-21:
+
+    - By line, as `excise_furniture_lines` drops a short line, a brief that
+      shares one line with a notice is lost with it: "Southern Boone schools
+      will be closed Monday because of inclement weather" sits on the line
+      that carries TownNews's JavaScript notice, and "LaGrange residents can
+      sign up for the yard sales" matches the newsletter ask.
+    - By shape, a roster brief reads as a menu. No shape rule is consulted
+      and no menu run is dropped, so agate is never furniture here.
+
+    A sentence nothing identifies keeps the body, which is the safe answer:
+    the body goes on to the paid gate exactly as it did before.
+    """
+    if not body or not body.strip():
+        return None
+    kinds: set[str] = set()
+    for segment in segments(body):
+        if _keeps(segment, kinds):
+            return None
+    return frozenset(kinds) or None
 
 
 def _keeps(segment: str, kinds: set[str]) -> bool:
