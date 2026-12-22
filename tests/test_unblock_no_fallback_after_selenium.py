@@ -23,6 +23,10 @@ def test_unblock_domain_no_http_fallback_after_selenium(
     mock_selenium_run.return_value = (True, False)
 
     extractor = ContentExtractor()
+    # extract_content opens the shared browser before the first contact with
+    # a Selenium-first domain; unstubbed, that was a real Chrome window left
+    # open after every run.
+    monkeypatch.setattr(extractor, "get_persistent_driver", lambda: None)
 
     # Ensure _extract_with_unblock_proxy is not called when Selenium already failed
     mock_unblock.side_effect = AssertionError(
