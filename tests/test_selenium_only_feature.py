@@ -367,6 +367,10 @@ class TestExtractionFlowWithSeleniumOnly:
         """
         extractor = ContentExtractor()
         monkeypatch.setattr(crawler_module, "SELENIUM_AVAILABLE", True)
+        # extract_content opens the shared browser before the first contact
+        # with a Selenium-first domain; unstubbed, that was a real Chrome
+        # window left open after every run.
+        monkeypatch.setattr(extractor, "get_persistent_driver", lambda: None)
 
         with patch.object(
             extractor,
