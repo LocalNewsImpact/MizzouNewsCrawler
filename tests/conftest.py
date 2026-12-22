@@ -438,11 +438,6 @@ def populate_wire_service_patterns():
         if not _inspect(engine).has_table(WireService.__tablename__):
             return
 
-        # Check if patterns already exist (avoid duplicates in nested tests)
-        existing_count = session.query(WireService).count()
-        if existing_count > 0:
-            return
-
         # Insert wire service patterns (same as migration 259bc609c6a3 + f224b4c09ef3)
         patterns = [
             # ==================== CONTENT PATTERNS (Datelines) ====================
@@ -833,6 +828,21 @@ def populate_wire_service_patterns():
                 notes="States Newsroom syndication attribution",
             ),
         ]
+
+        # THIS SET, NOT "ANY ROWS". The check was a row count, so a test
+        # that left its own patterns behind -- tests/utils/conftest.py
+        # replaces them with a smaller set on every utils test -- stopped
+        # this set being written for every later test in the process. Run
+        # in file order the utils tests come last and it never showed; on
+        # parallel workers (pytest-xdist) a utils file can run first, and
+        # nine wire tests failed with no author patterns in the table.
+        expected = {(p.pattern, p.pattern_type) for p in patterns}
+        present = set(
+            session.query(WireService.pattern, WireService.pattern_type).all()
+        )
+        if present == expected:
+            return
+        session.query(WireService).delete()
 
         for wire_service in patterns:
             session.add(wire_service)

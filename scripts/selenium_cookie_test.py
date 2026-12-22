@@ -4,16 +4,25 @@ import time
 import json
 from urllib.parse import urlparse
 
-# Recommended envs to control cookie import behavior
-os.environ.setdefault("SELENIUM_EXECUTION_MODE", "headful")
-os.environ.setdefault("SELENIUM_WAIT_FOR_COOKIES", "true")
-os.environ.setdefault("SELENIUM_IMPORT_COOKIES_FILE", "/tmp/selenium_import_cookies.json")
-os.environ.setdefault("SELENIUM_COOKIE_WAIT_SECS", "120")
-# Use mounted profile if present
-os.environ.setdefault("SELENIUM_USER_DATA_DIR", "/var/selenium/profile")
-os.environ.setdefault("SELENIUM_PROFILE_READONLY", "true")
+
+def _set_defaults():
+    """Recommended envs to control cookie import behavior.
+
+    Set when the script runs, not when it is imported: importing it set the
+    mounted profile path for the whole process, and in the test suite every
+    later ContentExtractor() tried to copy /var/selenium/profile.
+    """
+    os.environ.setdefault("SELENIUM_EXECUTION_MODE", "headful")
+    os.environ.setdefault("SELENIUM_WAIT_FOR_COOKIES", "true")
+    os.environ.setdefault("SELENIUM_IMPORT_COOKIES_FILE", "/tmp/selenium_import_cookies.json")
+    os.environ.setdefault("SELENIUM_COOKIE_WAIT_SECS", "120")
+    # Use mounted profile if present
+    os.environ.setdefault("SELENIUM_USER_DATA_DIR", "/var/selenium/profile")
+    os.environ.setdefault("SELENIUM_PROFILE_READONLY", "true")
+
 
 def main():
+    _set_defaults()
     from src.crawler.__init__ import ContentExtractor
 
     url = os.environ.get("SELENIUM_TEST_URL", "https://fox4kc.com/")

@@ -34,7 +34,7 @@ class MockAddCookieDriver:
         self.added.append(cookie)
 
 
-def test_maybe_import_selenium_cookies_uses_cdp(tmp_path):
+def test_maybe_import_selenium_cookies_uses_cdp(tmp_path, monkeypatch):
     cookie_file = tmp_path / "cookies.json"
     cookies = [
         {"name": "_pxvid", "value": "abc", "domain": ".fox4kc.com", "path": "/"},
@@ -43,7 +43,7 @@ def test_maybe_import_selenium_cookies_uses_cdp(tmp_path):
     cookie_file.write_text(json.dumps(cookies))
 
     # Set env var to point to cookie file
-    os.environ["SELENIUM_IMPORT_COOKIES_FILE"] = str(cookie_file)
+    monkeypatch.setenv("SELENIUM_IMPORT_COOKIES_FILE", str(cookie_file))
 
     extractor = ContentExtractor()
     driver = MockCDPDriver()
@@ -56,14 +56,14 @@ def test_maybe_import_selenium_cookies_uses_cdp(tmp_path):
     assert set_calls[0][1]["name"] == "_pxvid"
 
 
-def test_maybe_import_selenium_cookies_fallback_add_cookie(tmp_path):
+def test_maybe_import_selenium_cookies_fallback_add_cookie(tmp_path, monkeypatch):
     cookie_file = tmp_path / "cookies2.json"
     cookies = [
         {"name": "_px2", "value": "abc", "domain": ".fox4kc.com", "path": "/"},
     ]
     cookie_file.write_text(json.dumps(cookies))
 
-    os.environ["SELENIUM_IMPORT_COOKIES_FILE"] = str(cookie_file)
+    monkeypatch.setenv("SELENIUM_IMPORT_COOKIES_FILE", str(cookie_file))
 
     extractor = ContentExtractor()
     driver = MockAddCookieDriver()
