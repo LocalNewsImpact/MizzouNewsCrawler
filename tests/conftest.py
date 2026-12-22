@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,21 @@ if "USE_CLOUD_SQL_CONNECTOR" not in os.environ:
 #: DATABASE_URL was set from outside (CI's Postgres, or a developer
 #: pointing the suite somewhere).
 TEST_DB_DIR: str | None = None
+
+#: Set beside DATABASE_URL when this file made the database, so a process
+#: that inherits it can tell the suite's own database from one set outside.
+_OWN_TEST_DB = "NEWS_CRAWLER_OWN_TEST_DB"
+
+# ONE DATABASE PER PROCESS. A pytest-xdist worker is started from the
+# controller's environment, so it inherited the controller's DATABASE_URL
+# and all ten workers wrote one SQLite file: "table url_verifications
+# already exists" from two create_all()s at once, and wire patterns read
+# while another worker rewrote them. A database this file made for another
+# process is replaced; one set from outside (CI's Postgres) is kept.
+if os.environ.get(_OWN_TEST_DB) and os.environ.get("DATABASE_URL") == os.environ.get(
+    _OWN_TEST_DB
+):
+    del os.environ["DATABASE_URL"]
 
 if "DATABASE_URL" not in os.environ:
     # A file, so every DatabaseManager() in a session shares one database
@@ -45,6 +61,7 @@ if "DATABASE_URL" not in os.environ:
     atexit.register(shutil.rmtree, TEST_DB_DIR, ignore_errors=True)
     test_db_path = os.path.join(TEST_DB_DIR, "news_crawler.db")
     os.environ["DATABASE_URL"] = f"sqlite:///{test_db_path}"
+    os.environ[_OWN_TEST_DB] = os.environ["DATABASE_URL"]
 # Clear PostgreSQL env vars that might cause unwanted connections
 # Prevents src.config from building PostgreSQL URL when running tests locally
 for key in [
@@ -389,6 +406,32 @@ def telemetry_store_with_migrations(tmp_path):
     # Cleanup
     store.shutdown()
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def no_shared_browser_outlives_its_test():
+    """The class-level Chrome driver, quit and forgotten after every test.
+
+    A driver one test started stayed on ContentExtractor for the rest of
+    the process, a live browser included. In file order the tests that
+    read that state came first; on parallel workers (pytest-xdist) a test
+    that left a real session behind ran earlier on the same worker, and
+    test_shared_chromedriver found it.
+    """
+    yield
+    crawler = sys.modules.get("src.crawler")
+    extractor = getattr(crawler, "ContentExtractor", None) if crawler else None
+    if extractor is None:
+        return
+    driver = extractor._shared_persistent_driver
+    if driver is not None:
+        try:
+            driver.quit()
+        except Exception:
+            pass
+    extractor._shared_persistent_driver = None
+    extractor._shared_driver_creation_count = 0
+    extractor._shared_driver_reuse_count = 0
 
 
 @pytest.fixture(scope="function", autouse=True)
