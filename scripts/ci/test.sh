@@ -14,7 +14,12 @@ set -euo pipefail
 
 mkdir -p data
 unset DATABASE_URL TEST_DATABASE_URL TELEMETRY_DATABASE_URL
-pytest -m 'not postgres and not docker and not local_scripts' \
+# One worker per core (pytest-xdist). --dist loadfile keeps a file's tests
+# on one worker, so module-level state is never shared between workers;
+# each worker's conftest makes its own SQLite directory. pytest-cov
+# combines the workers' coverage into one coverage.xml.
+pytest -n auto --dist loadfile \
+    -m 'not postgres and not docker and not local_scripts' \
     --cov=src --cov-report=xml --cov-report=html --cov-report=term-missing
 python tools/generate_coverage_summary.py coverage.xml coverage-summary.md
 python -m lnic_contracts.coverage_floor coverage.xml
