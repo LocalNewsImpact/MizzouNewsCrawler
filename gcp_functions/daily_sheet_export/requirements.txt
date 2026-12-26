@@ -1,4 +1,4 @@
-functions-framework==3.10.2
+functions-framework==3.10.3
 google-cloud-bigquery>=3.44.0
 google-auth>=2.57.0
 google-api-python-client>=2.200.0
