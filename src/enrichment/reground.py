@@ -163,3 +163,65 @@ def regrounded(
             result.dropped.append(row)
 
     return result
+
+
+@dataclass
+class Recounted:
+    """An article's rolled-up counties, recomputed: what goes, what comes."""
+
+    dropped: list[GeoidRow] = field(default_factory=list)
+    added: list[GeoidRow] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.dropped or self.added)
+
+
+def recounted_rollups(
+    rows: list[GeoidRow], venue_counties: VenueCounties | None = None
+) -> Recounted:
+    """The `county_rollup` rows a stored set should hold, against the ones
+    it does. Nothing else is read as a claim or touched: every other row --
+    point, mention, human, scope_state -- stays exactly as it is, so this
+    moves counties and nothing the grounding rules would re-decide.
+
+    Rolled up from the stored town codes (point and mention rows at place
+    level) by `rollup_counties`, under the same ancestor rule the writers
+    use. A county already in the set as anything but a rollup is not added
+    again.
+
+    A town a person added (`human`) is not rolled up -- the write path does
+    not roll them up either -- but a stored county it accounts for is kept.
+    23 March Missouri stories hold such a pair: the county was rolled up
+    while the town was the pipeline's mention, and a reviewer's edit made
+    the town theirs. What a person's row supports is not this rule's to
+    remove.
+    """
+    stored = [r for r in rows if r[3] == "county_rollup"]
+    others = [r for r in rows if r[3] != "county_rollup"]
+    have = {r[0] for r in others}
+    wanted: list[str] = []
+    for geoid, level, _primary, source in others:
+        if level != "place" or source not in ("point", "mention"):
+            continue
+        for county in rollup_counties(geoid, venue_counties):
+            if county in have or county in wanted:
+                continue
+            if any(len(o) in (11, 15) and o.startswith(county) for o in have):
+                continue
+            wanted.append(county)
+    vouched = {
+        county
+        for geoid, level, _p, source in others
+        if level == "place" and source == "human"
+        for county in rollup_counties(geoid, venue_counties)
+    }
+    stored_codes = {r[0] for r in stored}
+    return Recounted(
+        dropped=[r for r in stored if r[0] not in wanted and r[0] not in vouched],
+        added=[
+            (c, "county", False, "county_rollup")
+            for c in wanted
+            if c not in stored_codes
+        ],
+    )

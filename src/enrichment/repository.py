@@ -28,7 +28,12 @@ from src.enrichment.fips import (
 )
 from src.enrichment.grounding import grounded, support_for
 from src.enrichment.profiles import POINT_SCOPES, Profile, parse_profile
-from src.enrichment.reground import VenueCounties, regrounded, rollup_counties
+from src.enrichment.reground import (
+    VenueCounties,
+    recounted_rollups,
+    regrounded,
+    rollup_counties,
+)
 from src.enrichment.resolve import norm, resolve_point, single_venue
 from src.enrichment.types import ArticleInput, EnrichmentOutcome
 from src.utils.boilerplate import strip_premium_notice
@@ -1092,6 +1097,110 @@ def reground_stored(
                 on_batch(index, counts)
     if not dry_run:
         session.commit()
+    return counts
+
+
+def recount_rollups(
+    session: Session,
+    *,
+    dataset: str,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int | None = None,
+    dry_run: bool = True,
+) -> dict[str, int]:
+    """Recompute each stored story's rolled-up counties, and only those.
+
+    For a change to the rollup rule -- a venue in a town spanning counties
+    now takes its own county -- applied to stories already enriched. It is
+    not `reground_stored`: that re-decides every stored place against the
+    current grounding rules, and on the March Missouri corpus (2026-12-26)
+    would have removed 492 points, most of a 15-story sample wrongly. This
+    re-decides nothing; it moves counties. See `reground.recounted_rollups`.
+    """
+    where = ["e.dataset_id = (SELECT id FROM datasets WHERE slug = :slug)"]
+    params: dict = {"slug": dataset}
+    if since:
+        where.append("a.publish_date >= :since")
+        params["since"] = since
+    if until:
+        where.append("a.publish_date < :until")
+        params["until"] = until
+    sql = _CANDIDATES + "".join(f" AND {clause}" for clause in where) + " ORDER BY a.id"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    ids = [row[0] for row in session.execute(text(sql), params).all()]
+    counts = {"articles": len(ids), "articles_changed": 0, "dropped": 0, "added": 0}
+
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start : start + 1000]
+        rows_by_article: dict[str, list] = {i: [] for i in chunk}
+        for article_id, geoid, level, primary, source in session.execute(
+            text(
+                "SELECT article_id, geoid, geoid_level, is_primary, source "
+                "FROM article_geoids WHERE article_id IN :ids"
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"ids": chunk},
+        ):
+            rows_by_article[article_id].append((geoid, level, primary, source))
+        mentions: list[tuple[str, str | None, str | None]] = [
+            (row[0], row[1], row[2])
+            for row in session.execute(
+                text(
+                    "SELECT article_id, full_name, geoid FROM article_places "
+                    "WHERE article_id IN :ids AND geoid_level = 'place'"
+                ).bindparams(bindparam("ids", expanding=True)),
+                {"ids": chunk},
+            )
+        ]
+        venues = venue_counties_for(session, mentions)
+        for article_id in chunk:
+            rows = rows_by_article[article_id]
+            change = recounted_rollups(rows, venues.get(article_id))
+            if not change.changed:
+                continue
+            counts["articles_changed"] += 1
+            counts["dropped"] += len(change.dropped)
+            counts["added"] += len(change.added)
+            if dry_run:
+                continue
+            if change.dropped:
+                session.execute(
+                    text(
+                        "DELETE FROM article_geoids WHERE article_id = :id "
+                        "AND source = 'county_rollup' AND geoid IN :codes"
+                    ).bindparams(bindparam("codes", expanding=True)),
+                    {"id": article_id, "codes": [r[0] for r in change.dropped]},
+                )
+            for geoid, level, primary, source in change.added:
+                session.execute(
+                    text(
+                        "INSERT INTO article_geoids "
+                        "(article_id, geoid, geoid_level, is_primary, source) "
+                        "VALUES (:a, :g, :l, :p, :s) ON CONFLICT DO NOTHING"
+                    ),
+                    {
+                        "a": article_id,
+                        "g": geoid,
+                        "l": level,
+                        "p": primary,
+                        "s": source,
+                    },
+                )
+            # The flat column carries every non-primary code (2026-08-21).
+            gone = {r[0] for r in change.dropped}
+            flat: list[str] = []
+            for geoid, _l, primary, _s in [*rows, *change.added]:
+                if not primary and geoid not in gone and geoid not in flat:
+                    flat.append(geoid)
+            session.execute(
+                text(
+                    "UPDATE article_enrichment SET geoids = :g WHERE article_id = :id"
+                ),
+                {"id": article_id, "g": json.dumps(flat)},
+            )
+        if not dry_run:
+            session.commit()
     return counts
 
 

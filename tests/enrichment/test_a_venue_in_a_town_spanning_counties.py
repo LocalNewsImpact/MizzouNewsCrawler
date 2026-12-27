@@ -116,3 +116,55 @@ def test_a_town_in_one_county_or_a_bare_town_asks_nothing():
         ],
     )
     assert out == {} and session.calls == 0
+
+
+# --- the recount: counties move, nothing else is re-decided -----------------
+
+from src.enrichment.reground import recounted_rollups  # noqa: E402
+
+COLUMBIA, BOONE = "2915670", "29019"
+
+
+def test_the_recount_moves_the_county_and_nothing_else():
+    stored = [
+        (LIBERTY, "place", True, "point"),
+        (KANSAS_CITY, "place", False, "mention"),
+        ("29047", "county", False, "county_rollup"),
+        (JACKSON, "county", False, "county_rollup"),
+    ]
+    change = recounted_rollups(stored, {KANSAS_CITY: {PLATTE}})
+    assert change.dropped == [(JACKSON, "county", False, "county_rollup")]
+    assert change.added == [(PLATTE, "county", False, "county_rollup")]
+
+
+def test_the_recount_leaves_a_set_the_rule_already_gives():
+    stored = [
+        (COLUMBIA, "place", True, "point"),
+        (BOONE, "county", False, "county_rollup"),
+    ]
+    assert not recounted_rollups(stored).changed
+
+
+def test_the_recount_never_touches_a_human_or_a_mentioned_county():
+    stored = [
+        (KANSAS_CITY, "place", False, "mention"),
+        (JACKSON, "county", False, "human"),
+        (CLAY, "county", False, "mention"),
+    ]
+    change = recounted_rollups(stored, {KANSAS_CITY: {CLAY}})
+    assert change.dropped == [] and change.added == []
+
+
+def test_a_town_a_person_added_is_not_rolled_up_by_the_recount():
+    """Human rows are not rolled up on the write path either."""
+    stored = [(KANSAS_CITY, "place", False, "human")]
+    assert not recounted_rollups(stored).changed
+
+
+def test_a_county_a_persons_town_accounts_for_is_kept():
+    """Vandalia, made a reviewer's row after its county was rolled up."""
+    stored = [
+        ("2975688", "place", False, "human"),
+        ("29007", "county", False, "county_rollup"),
+    ]
+    assert not recounted_rollups(stored).changed
