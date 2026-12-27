@@ -29,8 +29,9 @@ class _Result:
 
 
 #: Queries `reground_stored` runs before it writes anything: the article
-#: list, then per chunk the geoid rows and the institution cities.
-SETUP_QUERIES = 3
+#: list, then per chunk the geoid rows, the institution cities and the
+#: place mentions a venue's county is read from.
+SETUP_QUERIES = 4
 
 
 class _Session:
@@ -51,7 +52,7 @@ class _Session:
             return _Result(self._articles)
         if len(self.statements) == 2:
             return _Result(self._geoid_rows)
-        if len(self.statements) == SETUP_QUERIES:
+        if len(self.statements) == 3:
             return _Result(self._cities)
         return _Result()
 

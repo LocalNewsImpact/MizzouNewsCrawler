@@ -171,6 +171,23 @@ def add_enrichment_parser(subparsers):
         help="report what would be removed and write nothing",
     )
 
+    recount = actions.add_parser(
+        "recount-rollups",
+        help=(
+            "Recompute stored stories' rolled-up counties under the current "
+            "rule, and nothing else"
+        ),
+    )
+    recount.add_argument("--dataset", required=True, help="dataset slug")
+    recount.add_argument("--since", help="publish_date >= this (YYYY-MM-DD)")
+    recount.add_argument("--until", help="publish_date < this (YYYY-MM-DD)")
+    recount.add_argument("--limit", type=int, default=None)
+    recount.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would change and write nothing",
+    )
+
     parser.set_defaults(func=handle_enrichment_command)
 
 
@@ -471,6 +488,24 @@ def handle_enrichment_command(args) -> int:
                     f"counties dropped:  {regrounded_counts['counties_dropped']}\n"
                     f"points cleared:    {regrounded_counts['points_cleared']}\n"
                     f"unverifiable kept: {regrounded_counts['unverifiable']}"
+                    + ("\n(dry run — nothing written)" if args.dry_run else "")
+                )
+                return 0
+
+            if action == "recount-rollups":
+                recounted = repository.recount_rollups(
+                    session,
+                    dataset=args.dataset,
+                    since=args.since,
+                    until=args.until,
+                    limit=args.limit,
+                    dry_run=args.dry_run,
+                )
+                print(
+                    f"articles read:     {recounted['articles']}\n"
+                    f"articles changed:  {recounted['articles_changed']}\n"
+                    f"counties dropped:  {recounted['dropped']}\n"
+                    f"counties added:    {recounted['added']}"
                     + ("\n(dry run — nothing written)" if args.dry_run else "")
                 )
                 return 0
