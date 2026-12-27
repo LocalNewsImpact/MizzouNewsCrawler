@@ -19,8 +19,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-# Lazy import: ContentExtractor and NotFoundError are imported inside functions
-# This prevents loading the heavy src.crawler module (~150-200Mi) when not needed
 from src.models import Article, CandidateLink
 from src.models.database import (
     DatabaseManager,
@@ -52,6 +50,10 @@ from src.utils.boilerplate import (
     looks_like_paywall,
 )
 from src.utils.byline_cleaner import BylineCleaner
+
+# Lazy import: ContentExtractor and NotFoundError are imported inside functions
+# This prevents loading the heavy src.crawler module (~150-200Mi) when not needed
+from src.utils.canonical_hosts import without_cited
 from src.utils.comprehensive_telemetry import (
     ComprehensiveExtractionTelemetry,
     ExtractionMetrics,
@@ -1891,7 +1893,9 @@ def handle_extract_url_command(args) -> int:
         article_status = "extracted"
         wire_hints = metadata_value.get("wire_hints")
         if isinstance(wire_hints, dict):
-            hint_services = [svc for svc in wire_hints.get("wire_services", []) if svc]
+            hint_services = without_cited(
+                [svc for svc in wire_hints.get("wire_services", []) if svc]
+            )
             if hint_services:
                 article_status = "wire"
                 wire_service_info = json.dumps(hint_services)
@@ -2534,9 +2538,9 @@ def _process_batch(
                     # =========================================================
                     wire_hints = metadata_value.get("wire_hints")
                     if isinstance(wire_hints, dict):
-                        hint_services = [
-                            svc for svc in wire_hints.get("wire_services", []) if svc
-                        ]
+                        hint_services = without_cited(
+                            [svc for svc in wire_hints.get("wire_services", []) if svc]
+                        )
                         if hint_services:
                             article_status = "wire"
                             wire_service_info = json.dumps(hint_services)
