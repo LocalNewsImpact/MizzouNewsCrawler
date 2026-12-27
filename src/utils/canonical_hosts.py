@@ -48,9 +48,20 @@ CDN_HOSTS = (
     "cdnstream1.com",
 )
 
-#: Website vendors' staging and preview domains. A canonical here names the
-#: newsroom's own site under its vendor's name.
-STAGING_HOSTS = ("crc.ms",)
+#: Website vendors' staging, preview and hosting domains. A canonical here
+#: names the newsroom's own site under its vendor's name: ABC 17's pages
+#: point at "live-abc17news.pantheonsite.io".
+STAGING_HOSTS = ("crc.ms", "pantheonsite.io")
+
+#: Platforms that carry a story without supplying it: TownNews's content
+#: exchange (the Stacker pieces it carries are credited to Stacker as well),
+#: a video host, a podcast host.
+PLATFORM_HOSTS = ("tncontentexchange.com", "field59.com", "buzzsprout.com")
+
+#: Companies whose data a syndicated story cites. Stacker's "home prices in
+#: Cape Girardeau" pieces point their canonical at redfin.com; the story is
+#: Stacker's, and redfin.com is a credit only when nothing else is.
+CITED_HOSTS = ("redfin.com", "instacart.com", "cheapinsurance.com", "splitero.com")
 
 #: A hostname: dot-separated labels of letters, digits and inner hyphens,
 #: at least two of them. No `%`, no spaces, no `&`.
@@ -62,6 +73,10 @@ _HOSTNAME = re.compile(
 
 def _on(host: str, domains: tuple[str, ...]) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def _listed(host: str) -> bool:
+    return _on(host, CDN_HOSTS) or _on(host, STAGING_HOSTS) or _on(host, PLATFORM_HOSTS)
 
 
 def names_no_publisher(host: str, path: str = "") -> bool:
@@ -77,7 +92,7 @@ def names_no_publisher(host: str, path: str = "") -> bool:
         bare = bare[4:]
     if not _HOSTNAME.match(bare):
         return True
-    return _on(bare, CDN_HOSTS) or _on(bare, STAGING_HOSTS)
+    return _listed(bare)
 
 
 def credit_names_no_publisher(credit: str) -> bool:
@@ -100,4 +115,23 @@ def credit_names_no_publisher(credit: str) -> bool:
         value = value[4:]
     if not _HOSTNAME.match(value):
         return False
-    return _on(value, CDN_HOSTS) or _on(value, STAGING_HOSTS)
+    return _listed(value)
+
+
+def is_cited(credit: str) -> bool:
+    """Whether a credit is a company a syndicated story cites."""
+    value = (credit or "").strip().lower()
+    if value.startswith("www."):
+        value = value[4:]
+    return bool(_HOSTNAME.match(value)) and _on(value, CITED_HOSTS)
+
+
+def without_cited(credits: list) -> list:
+    """`credits` without the cited companies, where anything else remains.
+
+    A story credited ["redfin.com", "Stacker"] is Stacker's. A story whose
+    only credit is a cited company keeps it: an empty credit would say less
+    than the canonical did.
+    """
+    kept = [c for c in credits if not (isinstance(c, str) and is_cited(c))]
+    return kept if kept else list(credits)

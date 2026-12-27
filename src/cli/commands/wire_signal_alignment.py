@@ -51,7 +51,11 @@ import logging
 
 from sqlalchemy import text
 
-from src.utils.canonical_hosts import credit_names_no_publisher
+from src.utils.canonical_hosts import (
+    credit_names_no_publisher,
+    is_cited,
+    without_cited,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +156,7 @@ def _renamed(raw, names, dropped=frozenset()):
         if name not in seen:
             seen.add(name)
             out.append(name)
+    out = without_cited(out)
     return out if out != value else None
 
 
@@ -178,11 +183,16 @@ def handle_wire_signal_alignment_command(args) -> int:
             for (credit,) in session.execute(CREDITS_SQL).fetchall()
             if credit_names_no_publisher(credit)
         )
+        cited = sorted(
+            credit
+            for (credit,) in session.execute(CREDITS_SQL).fetchall()
+            if is_cited(credit)
+        )
         logger.info("%d credits name no publisher", len(dropped))
 
         changed = 0
         cleared = 0
-        for credit in sorted(dropped):
+        for credit in sorted(dropped) + cited:
             rows = session.execute(
                 FIND_SQL, {"needle": f'%"{credit}"%', "batch": args.batch_size}
             ).fetchall()
