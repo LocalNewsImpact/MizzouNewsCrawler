@@ -28,7 +28,7 @@ from src.enrichment.fips import (
 )
 from src.enrichment.grounding import grounded, support_for
 from src.enrichment.profiles import POINT_SCOPES, Profile, parse_profile
-from src.enrichment.reground import regrounded
+from src.enrichment.reground import VenueCounties, regrounded, rollup_counties
 from src.enrichment.resolve import norm, resolve_point, single_venue
 from src.enrichment.types import ArticleInput, EnrichmentOutcome
 from src.utils.boilerplate import strip_premium_notice
@@ -683,6 +683,7 @@ def build_story_geoids(
     state_code: str | None,
     point_place_name: str | None = None,
     place_row_names: list[str | None] | None = None,
+    venue_counties: VenueCounties | None = None,
 ) -> list[tuple[str, str, bool, str]]:
     """The distinct story-to-FIPS set: (geoid, level, is_primary, source).
 
@@ -753,21 +754,92 @@ def build_story_geoids(
     # `source` is what keeps this honest: a rolled-up county was never
     # mentioned, and `county_rollup` says so. See `fips.county_of_place`
     # for the multi-county rule.
+    #
+    # A venue the story names in a place that spans counties is placed in
+    # its own county (`reground.rollup_counties`).
     have = {g for g, _, _, _ in kept}
     for g, lvl, _primary, _src in list(kept):
         if lvl != "place":
             continue
-        hit = county_of_place(g)
-        if hit is None or hit[0] in have:
-            continue
-        county = hit[0]
-        # The same ancestor rule the rest of the set obeys: a county is
-        # redundant where a tract or block already carries its digits.
-        if any(len(o) in (11, 15) and o.startswith(county) for o in have):
-            continue
-        kept.append((county, "county", False, "county_rollup"))
-        have.add(county)
+        for county in rollup_counties(g, venue_counties):
+            if county in have:
+                continue
+            # The same ancestor rule the rest of the set obeys: a county is
+            # redundant where a tract or block already carries its digits.
+            if any(len(o) in (11, 15) and o.startswith(county) for o in have):
+                continue
+            kept.append((county, "county", False, "county_rollup"))
+            have.add(county)
     return kept
+
+
+# THE COUNTY OF A VENUE IN A TOWN THAT SPANS COUNTIES.
+#
+# A mention stored as "Park Hill High School, Kansas City, MO" resolves to
+# the place, Kansas City, and a place carries no county: the rollup gave it
+# Kansas City's primary county, Jackson. The gazetteer knows the school is
+# in Platte. 256 Missouri mentions in 236 stories named such a venue
+# (2026-12-26), 169 of them in Kansas City.
+#
+# Only for a place spanning two or more counties -- in one county there is
+# nothing to choose -- and only where every gazetteer feature of that name
+# in that place sits in the same county. A county code outside the place's
+# state is a gazetteer defect (512 Missouri rows carried "00051"-style
+# codes), not an answer.
+_VENUE_FEATURES = text("""
+    SELECT DISTINCT name_norm, place_geoid, county_geoid
+      FROM gazetteer_features
+     WHERE place_geoid IN :places
+       AND name_norm IN :names
+       AND county_geoid IS NOT NULL
+""").bindparams(bindparam("places", expanding=True), bindparam("names", expanding=True))
+
+
+def location_full(location: dict) -> str | None:
+    """A places-step location's full name: "venue, town, state"."""
+    return (location.get("location") or {}).get("full")
+
+
+def venue_name(full_name: str | None) -> str | None:
+    """The venue a stored mention names: the part before its town, where
+    the mention is "venue, town, state". None for a bare "town, state"."""
+    parts = [p.strip() for p in (full_name or "").split(",")]
+    return parts[0] if len(parts) >= 3 and parts[0] else None
+
+
+def venue_counties_for(
+    session: Session, mentions: list[tuple[str, str | None, str | None]]
+) -> dict[str, VenueCounties]:
+    """{key: {place: counties}} for (key, full name, place GEOID) mentions."""
+    from src.utils.gazetteer_names import normalize_name
+
+    wanted: list[tuple[str, str, str]] = []
+    for key, full_name, place in mentions:
+        if not place:
+            continue
+        hit = county_of_place(place)
+        venue = venue_name(full_name)
+        if hit is None or hit[1] < 2 or venue is None:
+            continue
+        wanted.append((key, normalize_name(venue), place))
+    if not wanted:
+        return {}
+    found: dict[tuple[str, str], set[str]] = {}
+    places = sorted({p for _k, _n, p in wanted})
+    names = sorted({n for _k, n, _p in wanted})
+    for start in range(0, len(names), 1000):
+        rows = session.execute(
+            _VENUE_FEATURES, {"places": places, "names": names[start : start + 1000]}
+        )
+        for name, place, county in rows:
+            if county and len(county) == 5 and county[:2] == place[:2]:
+                found.setdefault((name, place), set()).add(county)
+    out: dict[str, VenueCounties] = {}
+    for key, name, place in wanted:
+        counties = found.get((name, place))
+        if counties and len(counties) == 1:
+            out.setdefault(key, {}).setdefault(place, set()).update(counties)
+    return out
 
 
 #: Cleared together when a point turns out to be unsupported; leaving any
@@ -925,6 +997,7 @@ def reground_stored(
     # rather than per article: the join is over 2.9M entity rows and
     # 558k gazetteer rows, and one query per article is 14,000 of them.
     cities_by_article: dict[str, list[str]] = {article_id: [] for article_id in ids}
+    venues_by_article: dict[str, VenueCounties] = {}
     for chunk_start in range(0, len(ids), 1000):
         chunk = ids[chunk_start : chunk_start + 1000]
         for article_id, geoid, level, primary, source in session.execute(
@@ -951,6 +1024,19 @@ def reground_stored(
             {"ids": chunk},
         ):
             cities_by_article[article_id].append(city)
+        # Venues in towns that span counties (`venue_counties_for`), so the
+        # rebuilt rollup places them where the write path would.
+        mentions: list[tuple[str, str | None, str | None]] = [
+            (row[0], row[1], row[2])
+            for row in session.execute(
+                text(
+                    "SELECT article_id, full_name, geoid FROM article_places "
+                    "WHERE article_id IN :ids AND geoid_level = 'place'"
+                ).bindparams(bindparam("ids", expanding=True)),
+                {"ids": chunk},
+            )
+        ]
+        venues_by_article.update(venue_counties_for(session, mentions))
 
     for index, (article_id, content, title, city) in enumerate(articles, start=1):
         stored = rows_by_article.get(article_id) or []
@@ -962,6 +1048,7 @@ def reground_stored(
             title=title,
             publication_city=city,
             institution_places=cities_by_article.get(article_id),
+            venue_counties=venues_by_article.get(article_id),
         )
         counts["unverifiable"] += len(verdict.unverifiable)
         if not verdict.dropped:
@@ -1327,6 +1414,8 @@ def write_story_geoids(
     # one-to-many). Rebuilt whole on every persist.
     mention_geoids: list[tuple[str | None, str | None]] = []
     mention_names: list[str | None] = []
+    #: (article, the mention's full name, its place) for `venue_counties_for`.
+    mention_venues: list[tuple[str, str | None, str | None]] = []
     if places_payload:
         for location in places_payload.get("locations") or []:
             components = (location.get("location") or {}).get("components") or {}
@@ -1351,6 +1440,8 @@ def write_story_geoids(
                 g = county_geoid(components["county"], loc_state)
             mention_geoids.append((g.geoid if g else None, g.level if g else None))
             mention_names.append(city)
+            if g is not None and g.level == "place":
+                mention_venues.append((article.id, location_full(location), g.geoid))
     state_code = None
     if article.publication_state:
         sg = state_geoid(article.publication_state)
@@ -1362,6 +1453,7 @@ def write_story_geoids(
         state_code,
         point_place_name=point[0] if point else None,
         place_row_names=mention_names,
+        venue_counties=venue_counties_for(session, mention_venues).get(article.id),
     )
     # WHAT A PERSON PUT IN.
     #
