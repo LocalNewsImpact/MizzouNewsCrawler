@@ -51,6 +51,8 @@ import logging
 
 from sqlalchemy import text
 
+from src.utils.canonical_hosts import credit_names_no_publisher
+
 logger = logging.getLogger(__name__)
 
 #: A value shaped like a host: it has a dot and no spaces. Every service
@@ -73,6 +75,15 @@ RESOLVE_SQL = text(f"""
      WHERE a.status = 'wire'
        AND json_typeof(a.wire) = 'array'
        AND {DOMAIN_SHAPED}
+    """)
+
+#: Every distinct credit on a wire story, so the ones that name no
+#: publisher can be found without a pattern per host.
+CREDITS_SQL = text("""
+    SELECT DISTINCT elem
+      FROM articles a, LATERAL json_array_elements_text(a.wire) elem
+     WHERE a.status = 'wire'
+       AND json_typeof(a.wire) = 'array'
     """)
 
 FIND_SQL = text("""
@@ -109,12 +120,18 @@ def add_wire_signal_alignment_parser(subparsers) -> argparse.ArgumentParser:
     return parser
 
 
-def _renamed(raw, names):
-    """The wire array with known hosts replaced by their display name.
+def _renamed(raw, names, dropped=frozenset()):
+    """The wire array with known hosts replaced by their display name, and
+    the credits in `dropped` taken out.
 
     Returns None where nothing changes, so an article already recorded
     correctly is not rewritten. Order is preserved and duplicates are
     dropped: a row naming both `komu.com` and `KOMU` becomes one KOMU.
+
+    `dropped` holds credits that name no publisher -- a staging host, a
+    streaming host, an address fragment (`src.utils.canonical_hosts`).
+    Taking one out can leave the array empty. The story stays wire: the
+    verdict is not this command's, only the name it is recorded under.
     """
     try:
         value = json.loads(raw) if raw else None
@@ -128,6 +145,8 @@ def _renamed(raw, names):
     out, seen = [], set()
     for item in value:
         if not isinstance(item, str):
+            continue
+        if item.strip().lower() in dropped:
             continue
         name = names.get(item.strip().lower(), item)
         if name not in seen:
@@ -154,13 +173,39 @@ def handle_wire_signal_alignment_command(args) -> int:
         for host in sorted(unknown)[:10]:
             logger.debug("no source record: %s", host)
 
+        dropped = frozenset(
+            credit.strip().lower()
+            for (credit,) in session.execute(CREDITS_SQL).fetchall()
+            if credit_names_no_publisher(credit)
+        )
+        logger.info("%d credits name no publisher", len(dropped))
+
         changed = 0
+        cleared = 0
+        for credit in sorted(dropped):
+            rows = session.execute(
+                FIND_SQL, {"needle": f'%"{credit}"%', "batch": args.batch_size}
+            ).fetchall()
+            for article_id, raw in rows:
+                kept = _renamed(raw, names, dropped)
+                if kept is None:
+                    continue
+                if not args.dry_run:
+                    session.execute(
+                        WRITE_SQL, {"wire": json.dumps(kept), "id": article_id}
+                    )
+                changed += 1
+                cleared += 0 if kept else 1
+            if rows and not args.dry_run:
+                session.commit()
+            logger.info("  %-34s -> dropped %d rows", credit[:34], len(rows))
+
         for host, display in sorted(names.items()):
             rows = session.execute(
                 FIND_SQL, {"needle": f'%"{host}"%', "batch": args.batch_size}
             ).fetchall()
             for article_id, raw in rows:
-                renamed = _renamed(raw, names)
+                renamed = _renamed(raw, names, dropped)
                 if renamed is None:
                     continue
                 if not args.dry_run:
@@ -174,5 +219,7 @@ def handle_wire_signal_alignment_command(args) -> int:
 
     print(f"hosts resolved:   {len(names)}")
     print(f"hosts unresolved: {len(unknown)}  (left as they are)")
-    print(f"articles renamed: {changed}{' (dry run)' if args.dry_run else ''}")
+    print(f"credits dropped:  {len(dropped)}  (name no publisher)")
+    print(f"  left no credit: {cleared}")
+    print(f"articles changed: {changed}{' (dry run)' if args.dry_run else ''}")
     return 0
