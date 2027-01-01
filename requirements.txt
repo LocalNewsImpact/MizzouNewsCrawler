@@ -19,7 +19,7 @@ google-api-python-client>=2.200.0  # Google API client for Sheets/Docs
 structlog>=26.1.0  # Structured logging for production
 
 # ML/NLP
-scikit-learn>=1.9.0,<1.10  # Compatible with StorySniffer 1.0.9+ skops models (model trained with 1.7.2)
+scikit-learn>=1.10,<1.11  # Compatible with StorySniffer 1.0.9+ skops models (model trained with 1.7.2)
 spacy>=3.8.16  # Python 3.11+ supports latest spacy with numpy 2.x
 transformers>=5.16.1
 torch>=2.13.0
